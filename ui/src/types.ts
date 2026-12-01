@@ -29,6 +29,8 @@ export interface ApprovalRequest {
   resultSummary?: string;
   createdAt: string;
   resolvedAt?: string;
+  /** Only reads: nothing is changed, deleted or sent anywhere if you run it. */
+  readOnly?: boolean;
 }
 
 export interface ChatMessage {

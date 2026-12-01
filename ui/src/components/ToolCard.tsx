@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Loader2, ShieldAlert, Terminal, X } from 'lucide-react';
+import { Check, ChevronRight, Eye, Loader2, ShieldAlert, Terminal, X } from 'lucide-react';
 import { useState } from 'react';
 import type { ApprovalRequest } from '../types';
 
@@ -19,22 +19,28 @@ interface ToolCardProps {
 export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench, onOpenRuns }: ToolCardProps) {
   const pending = approval.status === 'pending';
   const approved = approval.status === 'approved';
+  // A command that only reads gets a calmer look: it still needs your yes, but
+  // it is not the kind of thing that deserves the same alarm as one that can
+  // change, delete or send something.
+  const calm = pending && approval.readOnly === true;
   const [open, setOpen] = useState(pending);
 
   const dot = isResolving
     ? 'bg-amber-400 animate-pulse'
-    : pending
-      ? 'bg-amber-500'
-      : approved
-        ? 'bg-emerald-500'
-        : 'bg-slate-400';
-  const label = isResolving ? 'Running' : pending ? 'Needs approval' : approved ? 'Ran' : 'Rejected';
+    : calm
+      ? 'bg-sky-500'
+      : pending
+        ? 'bg-amber-500'
+        : approved
+          ? 'bg-emerald-500'
+          : 'bg-slate-400';
+  const label = isResolving ? 'Running' : pending ? (calm ? 'Review & run' : 'Needs approval') : approved ? 'Ran' : 'Rejected';
   const expanded = open || pending || isResolving;
 
   return (
     <div
       className={`rounded-xl border overflow-hidden bg-white dark:bg-[#0f1513] ${
-        pending ? 'border-amber-500/50' : 'border-slate-200 dark:border-white/10'
+        calm ? 'border-sky-400/40' : pending ? 'border-amber-500/50' : 'border-slate-200 dark:border-white/10'
       }`}
     >
       <button
@@ -58,12 +64,18 @@ export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench
             {approval.commandPreview}
           </pre>
 
-          {pending && (
-            <div className="flex items-start gap-2 text-[11.5px] text-amber-800 dark:text-amber-200/90 bg-amber-50 dark:bg-amber-500/8 border border-amber-300/70 dark:border-amber-500/25 rounded-lg px-2.5 py-2">
-              <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>{approval.riskReason}</span>
-            </div>
-          )}
+          {pending &&
+            (calm ? (
+              <div className="flex items-start gap-2 text-[11.5px] text-sky-800 dark:text-sky-200/90 bg-sky-50 dark:bg-sky-500/8 border border-sky-300/60 dark:border-sky-500/20 rounded-lg px-2.5 py-2">
+                <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>Only reads data; nothing is changed. {approval.riskReason}</span>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 text-[11.5px] text-amber-800 dark:text-amber-200/90 bg-amber-50 dark:bg-amber-500/8 border border-amber-300/70 dark:border-amber-500/25 rounded-lg px-2.5 py-2">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{approval.riskReason}</span>
+              </div>
+            ))}
 
           {isResolving && live && (
             <pre className="max-h-56 overflow-y-auto p-2.5 rounded-lg bg-slate-50 dark:bg-black/40 font-mono text-[11.5px] text-slate-700 dark:text-slate-300 whitespace-pre-wrap [overflow-wrap:anywhere]">
