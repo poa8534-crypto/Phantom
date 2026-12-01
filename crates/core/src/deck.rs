@@ -15,6 +15,7 @@ use std::time::Instant;
 /// Output beyond this is not saved to disk.
 const MAX_SAVED: usize = 20 * 1024 * 1024;
 
+#[derive(Clone)]
 pub struct Paths {
     pub data: PathBuf,
     pub home: PathBuf,
@@ -34,16 +35,23 @@ impl Paths {
 
     pub fn local_model(&self, provider: Provider) -> Option<LocalModel> {
         let inkling = self.home.join("inkling");
-        let (port, server) = match provider {
+        // Inkling's own script allows 4096 tokens of thinking, which is the whole
+        // reply limit here: it could think for minutes and leave no answer.
+        const THINK_LESS: &[&str] = &["--reasoning-budget", "1024", "--reasoning-budget-message",
+            " I have thought enough; answer now."];
+        let (port, server, args): (_, _, &[&str]) = match provider {
             Provider::Claude => return None,
-            Provider::Inkling => (8137, inkling.join("bin/inkling-server")),
-            Provider::Qwen => (8138, self.project.join("scripts/qwen-server.sh")),
+            Provider::Inkling => (8137, inkling.join("bin/inkling-server"), THINK_LESS),
+            // Qwen's script sets its own limit.
+            Provider::Qwen => (8138, self.project.join("scripts/qwen-server.sh"), &[]),
         };
         Some(LocalModel {
             port,
             server,
+            args,
             key_file: inkling.join("home/api-key"),
             watcher: inkling.join("bin/inkling-watch"),
+            watch_log: self.data.join(format!("{}-watch.log", provider.name())),
             log: self.data.join(format!("{}-server.log", provider.name())),
         })
     }
@@ -205,6 +213,20 @@ pub fn today() -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// Fail if another local model's server is already answering on its port.
+pub fn check_other_local(paths: &Paths, provider: Provider) -> Result<()> {
+    if let Some(other) = Provider::ALL.into_iter().find(|&p| {
+        p != provider && paths.local_model(p).is_some_and(|m| m.healthy())
+    }) {
+        return Err(format!(
+            "{} is still loaded; stop it first, as two models do not fit in video memory",
+            other.name()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Send a request to a model. Blocks, so a front end calls it from a worker thread.
 /// A local model that is not already running is loaded and then unloaded again;
 /// hold the result of `LocalModel::start` to keep it loaded between questions.
@@ -217,15 +239,7 @@ pub fn ask(
     match paths.local_model(provider) {
         None => llm::claude(request, on_text),
         Some(model) => {
-            if let Some(other) = Provider::ALL.into_iter().find(|&p| {
-                p != provider && paths.local_model(p).is_some_and(|m| m.healthy())
-            }) {
-                return Err(format!(
-                    "{} is still loaded; stop it first, as two models do not fit in video memory",
-                    other.name()
-                )
-                .into());
-            }
+            check_other_local(paths, provider)?;
             let _server = model.start()?;
             model.complete(request, on_text)
         }
