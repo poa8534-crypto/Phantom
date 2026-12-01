@@ -22,7 +22,8 @@ Commands, on stdin:
     {"cmd": "quit"}
 
 Events, on stdout:
-    {"event": "ready", "stt": "small.en", "voice": "en_US-lessac-medium", "source": "..."}
+    {"event": "ready", "stt": "small.en", "voice": "en_US-lessac-medium"}
+    {"event": "source", "name": "alsa_input...", "description": "Built-in Audio Analog Stereo"}
     {"event": "vad", "speaking": true}
     {"event": "level", "level": 0.42}                  microphone, 0 to 1, about 30 times a second
     {"event": "transcript", "text": "...", "final": true, "ms": 640}
@@ -283,18 +284,29 @@ class Speaker:
 # ------------------------------------------------------------------- microphone
 
 
-def pick_source() -> str | None:
-    """The microphone to use: the default if there is one, else the first real input."""
+def rank_source(name: str) -> int:
+    """Lower is better. A headset you are wearing beats a jack with nothing plugged into it."""
+    if name.startswith("bluez_input"):
+        return 0
+    if ".usb-" in name or name.startswith("alsa_input.usb"):
+        return 1
+    return 2
+
+
+def pick_source() -> tuple[str, str] | None:
+    """The microphone to use, as (node name, description): a headset first, else the first real input."""
     try:
         nodes = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout)
     except Exception:  # noqa: BLE001
         return None
-    names = []
+    found = []
     for n in nodes:
         props = (n.get("info") or {}).get("props") or {}
-        if props.get("media.class") == "Audio/Source" and not str(props.get("node.name", "")).endswith(".monitor"):
-            names.append(props.get("node.name"))
-    return names[0] if names else None
+        name = str(props.get("node.name", ""))
+        if props.get("media.class") == "Audio/Source" and not name.endswith(".monitor"):
+            found.append((rank_source(name), name, str(props.get("node.description", name))))
+    found.sort()
+    return (found[0][1], found[0][2]) if found else None
 
 
 class Listener:
@@ -306,7 +318,7 @@ class Listener:
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.barge_in = False
-        self.source = pick_source()
+        self.source: str | None = None
         self.lock = threading.Lock()
         self.frames: list[np.ndarray] = []
         self.recording = False
@@ -314,9 +326,13 @@ class Listener:
     def start(self) -> None:
         if self.thread and self.thread.is_alive():
             return
-        if not self.source:
+        # Look again each time: a headset may have connected since the last time.
+        picked = pick_source()
+        if not picked:
             emit(event="error", message="no microphone found")
             return
+        self.source = picked[0]
+        emit(event="source", name=picked[0], description=picked[1])
         self.stop_flag.clear()
         self.thread = threading.Thread(target=self._run, name="listener", daemon=True)
         self.thread.start()
@@ -414,7 +430,7 @@ def serve() -> None:
         emit(event="error", message=f"could not load the speech models: {e}")
         sys.exit(2)
     listener = Listener(vad, rec, speaker)
-    emit(event="ready", stt=STT_MODEL, voice=VOICE, source=listener.source)
+    emit(event="ready", stt=STT_MODEL, voice=VOICE)
 
     for line in sys.stdin:
         line = line.strip()
@@ -486,15 +502,18 @@ def selftest() -> int:
     low = text.lower()
     check("speech to text", all(w in low for w in ("binwalk", "zip")), f"-> {text!r} ({took:.1f}s)")
     check("silence is not invented into words", rec.transcribe(np.zeros(RATE * 2, dtype=np.float32)) == "")
+    names = ["alsa_input.pci-0000_00_1f.3.analog-stereo", "bluez_input.AA_BB_CC.0", "alsa_input.usb-Cam-00.mono"]
+    check("microphone choice: headset, then usb, then built-in", [n for _, n in sorted((rank_source(n), n) for n in names)] == [names[1], names[2], names[0]])
     print("PASS" if ok else "FAILED")
     return 0 if ok else 1
 
 
 def mic_check(seconds: float) -> int:
-    source = pick_source()
-    print("source:", source)
-    if not source:
+    picked = pick_source()
+    print("source:", picked)
+    if not picked:
         return 1
+    source = picked[0]
     proc = subprocess.Popen(["pw-record", "--target", source, "--rate", str(RATE), "--channels", "1", "--format", "s16", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     levels = []
     end = time.monotonic() + seconds

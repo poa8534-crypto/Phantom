@@ -28,6 +28,8 @@ interface VoiceStageProps {
   /** Whether speaking over the assistant interrupts it. Only sensible with headphones. */
   bargeIn?: boolean;
   onBargeIn?: (on: boolean) => void;
+  /** The microphone in use, so a wrong one is easy to spot. */
+  mic?: string;
 }
 
 const ORB = 320;
@@ -40,7 +42,7 @@ const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
  * blurred background. While agents work, it glides to a card at the side and
  * says what is going on.
  */
-export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn }: VoiceStageProps) {
+export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn, mic }: VoiceStageProps) {
   const [win, setWin] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const onResize = () => setWin({ w: window.innerWidth, h: window.innerHeight });
@@ -118,6 +120,7 @@ export function VoiceStage({ mode, state, caption, level, theme, tasks, transcri
         {transcript && (
           <p className="max-w-xl text-[14px] leading-relaxed text-slate-600 dark:text-slate-300 line-clamp-3">{transcript}</p>
         )}
+        {mic && <div className="text-[11.5px] font-mono text-slate-500 dark:text-slate-500">Microphone: {mic}</div>}
         {onBargeIn && (
           <label className="mt-1 flex items-center gap-2 text-[12px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">
             <input type="checkbox" checked={!!bargeIn} onChange={(e) => onBargeIn(e.target.checked)} />

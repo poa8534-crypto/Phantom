@@ -40,6 +40,8 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
     }
   });
   const [lastMetrics, setLastMetrics] = useState<TurnMetrics | null>(null);
+  const [mic, setMic] = useState('');
+  const heardSomething = useRef(false);
 
   const state = useRef(turn);
   const waitingFor = useRef<string | null>(null); // the last message id when a question was asked
@@ -91,7 +93,11 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
         case 'vad':
           d({ type: 'vad', speaking: e.speaking, at });
           break;
+        case 'source':
+          setMic(e.description);
+          break;
         case 'level':
+          if (e.level > 0.15) heardSomething.current = true;
           if (state.current.phase !== 'speaking') level.current = e.level;
           break;
         case 'speech_level':
@@ -176,8 +182,15 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
     state.current = step(initialTurn(), { type: 'voice-on' }).state;
     setTurn(state.current);
     setHeard('');
+    heardSomething.current = false;
     send({ cmd: 'barge_in', on: bargeIn });
     send({ cmd: 'start' });
+    // Silence for the first seconds usually means the wrong microphone, not a quiet room.
+    setTimeout(() => {
+      if (state.current.voiceOn && !heardSomething.current) {
+        notice.current('I cannot hear anything yet. Check the microphone shown on screen is the one you are speaking into.');
+      }
+    }, 8000);
   }, [bargeIn, send]);
 
   const stop = useCallback(() => {
@@ -207,6 +220,7 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
     orbState: orbFor(turn.phase),
     caption: CAPTIONS[turn.phase],
     heard,
+    mic,
     metrics: lastMetrics,
     bargeIn,
     setBargeIn,

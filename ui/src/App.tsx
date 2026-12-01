@@ -541,6 +541,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         theme={theme}
         tasks={tasks}
         transcript={demoVoice?.transcript ?? (voice.voiceOn ? voice.heard : undefined)}
+        mic={voice.voiceOn ? voice.mic : undefined}
         bargeIn={voice.bargeIn}
         onBargeIn={voice.setBargeIn}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}

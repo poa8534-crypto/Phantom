@@ -6,7 +6,8 @@ import { listen } from '@tauri-apps/api/event';
 
 /** What the worker reports. */
 export type VoiceEvent =
-  | { event: 'ready'; stt: string; voice: string; source: string | null }
+  | { event: 'ready'; stt: string; voice: string }
+  | { event: 'source'; name: string; description: string }
   | { event: 'vad'; speaking: boolean }
   | { event: 'level'; level: number }
   | { event: 'transcript'; text: string; final: boolean; ms?: number }
