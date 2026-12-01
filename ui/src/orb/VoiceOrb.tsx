@@ -60,6 +60,8 @@ export interface VoiceOrbProps {
   colorTo?: string;
   /** Colour the far/dim dots fade into (match the background). Default black. */
   fadeTo?: string;
+  /** Draw for a see-through background: the far side fades to transparent. */
+  transparent?: boolean;
   paused?: boolean;
   className?: string;
   style?: CSSProperties;
@@ -135,6 +137,7 @@ export function VoiceOrb({
   color = '#e8f0ff',
   colorTo,
   fadeTo = '#000000',
+  transparent = false,
   paused = false,
   className,
   style,
@@ -152,10 +155,15 @@ export function VoiceOrb({
   }, [size]);
 
   const fade = useMemo(() => parseColor(fadeTo, [0, 0, 0] as RGB), [fadeTo]);
-  const rampA = useMemo(() => buildRamp(parseColor(color, [0.9, 0.94, 1] as RGB), fade), [color, fade]);
+  const inkA = useMemo(() => parseColor(color, [0.9, 0.94, 1] as RGB), [color]);
+  const rampA = useMemo(() => buildRamp(inkA, transparent ? inkA : fade), [inkA, fade, transparent]);
   const rampB = useMemo(
-    () => (colorTo ? buildRamp(parseColor(colorTo, [0.5, 0.7, 1] as RGB), fade) : null),
-    [colorTo, fade],
+    () => {
+      if (!colorTo) return null;
+      const ink = parseColor(colorTo, [0.5, 0.7, 1] as RGB);
+      return buildRamp(ink, transparent ? ink : fade);
+    },
+    [colorTo, fade, transparent],
   );
 
   useEffect(() => {
@@ -239,7 +247,7 @@ export function VoiceOrb({
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size, size);
-      paintDots(ctx, buf, rampA, rampB, shift, COLOR_SPREAD, rMin);
+      paintDots(ctx, buf, rampA, rampB, shift, COLOR_SPREAD, rMin, transparent ? 0.9 : 0);
       drawn = true;
     };
 
@@ -261,7 +269,7 @@ export function VoiceOrb({
       document.removeEventListener('visibilitychange', onVis);
       mq.removeEventListener('change', onMq);
     };
-  }, [size, shell, rampA, rampB]);
+  }, [size, shell, rampA, rampB, transparent]);
 
   return (
     <canvas

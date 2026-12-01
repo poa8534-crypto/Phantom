@@ -60,6 +60,7 @@ VOICE = os.environ.get("CTFDECK_VOICE", "en_US-lessac-medium")  # the Piper voic
 TTS_ENGINE = os.environ.get("CTFDECK_TTS", "kokoro")  # "kokoro" or "piper"
 KOKORO_VOICE = os.environ.get("CTFDECK_KOKORO_VOICE", "af_bella")
 CHIME = os.environ.get("CTFDECK_CHIME", "1") != "0"  # a soft tone when the microphone goes live
+CHIME_SOUND = os.environ.get("CTFDECK_CHIME_SOUND", "marimba")  # marimba, bell, drop, pluck or breath (see chimes.py)
 
 RATE = 16_000
 FRAME = 512  # 32 ms: what the voice activity model takes
@@ -286,14 +287,13 @@ class Speaker:
         return self.active or not self.queue.empty()
 
     def chime(self) -> None:
-        """A short soft two-note tone: the microphone is live, you can speak."""
-        rate = 16_000
-        t = np.arange(int(rate * 0.09)) / rate
-        fade = np.minimum(1.0, np.minimum(t, t[::-1]) / 0.015)
-        tone = np.concatenate([np.sin(2 * np.pi * 660 * t) * fade, np.sin(2 * np.pi * 880 * t) * fade]) * 0.18
+        """A short, low, soft sound: the microphone is live, you can speak."""
+        import chimes
+
         target = pick_sink(self.address)
         try:
-            p = subprocess.Popen(["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(rate), "--channels", "1", "--format", "s16", "-"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            tone = chimes.render(CHIME_SOUND)
+            p = subprocess.Popen(["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(chimes.RATE), "--channels", "1", "--format", "s16", "-"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
             p.stdin.write((tone * 32767).astype(np.int16).tobytes())
             p.stdin.close()
             p.wait(timeout=5)
@@ -735,6 +735,7 @@ class Listener:
                         gate = Gate()
                         self.vad.reset()
                         emit(event="wake", phrase=self.wake.phrase, score=round(score, 2))
+                        print(f"wake heard (score {score:.2f})", file=sys.stderr, flush=True)
                         if self.speaker is not None and CHIME:
                             threading.Thread(target=self.speaker.chime, daemon=True).start()
                     continue

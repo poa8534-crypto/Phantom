@@ -11,10 +11,14 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
 
 type Reply<T> = Result<T, String>;
+
+/// Counts shows and hides, so a delayed hide does not hide an orb that was shown again meanwhile.
+static OVERLAY_TURN: AtomicU64 = AtomicU64::new(0);
 
 /// What the window may tell the worker. Anything else is refused.
 const COMMANDS: [&str; 12] = [
@@ -129,7 +133,16 @@ impl Voice {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                    // The phrase was heard: bring the orb up now, from here, without waiting for the window's own
+                    // scripts (a window that is minimised or behind others runs them late, which lost the orb).
+                    let heard = event["event"] == "wake";
                     let _ = window.emit("voice", event);
+                    if heard
+                        && !window.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false)
+                        && overlay_show(window.clone()).is_ok()
+                    {
+                        let _ = window.emit("overlay-state", json!({"state": "listening", "caption": "Listening…", "visible": true}));
+                    }
                 }
             }
             // The worker ended: collect it, so no zombie is left, and say so, unless a newer one has taken its place.
@@ -191,17 +204,18 @@ pub fn voice_send(window: AppHandle, voice: State<Voice>, command: Value) -> Rep
     worker.stdin.flush().map_err(|e| e.to_string())
 }
 
-/// Show the small floating orb at the bottom middle of the screen, above whatever else is open.
-/// It does not take focus and clicks go through it.
+/// Show the floating orb window at the bottom middle of the screen, above whatever else is open.
+/// It does not take focus and clicks go through it. The orb inside animates itself into view.
 #[tauri::command]
 pub fn overlay_show(app: AppHandle) -> Reply<()> {
+    OVERLAY_TURN.fetch_add(1, Ordering::SeqCst);
     let win = app.get_webview_window("overlay").ok_or("there is no overlay window")?;
     // Show first: a window that is not on screen yet has no size, which centred it by its left edge.
     win.show().map_err(|e| e.to_string())?;
     if let (Ok(Some(monitor)), Ok(size)) = (win.primary_monitor(), win.outer_size()) {
         let screen = monitor.size();
         let at = monitor.position();
-        let margin = (56.0 * monitor.scale_factor()) as i32;
+        let margin = (36.0 * monitor.scale_factor()) as i32;
         let x = at.x + (screen.width as i32 - size.width as i32) / 2;
         let y = at.y + screen.height as i32 - size.height as i32 - margin;
         let _ = win.set_position(PhysicalPosition::new(x, y));
@@ -211,10 +225,19 @@ pub fn overlay_show(app: AppHandle) -> Reply<()> {
     Ok(())
 }
 
+/// Hide the floating window after `delay_ms`, which lets the orb finish fading away.
+/// If it is shown again before then, it stays.
 #[tauri::command]
-pub fn overlay_hide(app: AppHandle) -> Reply<()> {
-    match app.get_webview_window("overlay") {
-        Some(win) => win.hide().map_err(|e| e.to_string()),
-        None => Ok(()),
-    }
+pub fn overlay_hide(app: AppHandle, delay_ms: Option<u64>) -> Reply<()> {
+    let turn = OVERLAY_TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    let delay = std::time::Duration::from_millis(delay_ms.unwrap_or(0));
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        if OVERLAY_TURN.load(Ordering::SeqCst) == turn
+            && let Some(win) = app.get_webview_window("overlay")
+        {
+            let _ = win.hide();
+        }
+    });
+    Ok(())
 }

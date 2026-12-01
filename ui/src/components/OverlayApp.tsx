@@ -4,9 +4,11 @@ import { VoiceOrb } from '../orb/VoiceOrb';
 import type { OverlayState } from '../voice/overlay';
 import type { VoiceEvent } from '../voice/client';
 
-/** The floating window: just the orb and what it is doing, on a transparent background. */
+/** The floating window: only the orb, on a see-through background. It rises in and fades out. */
 export function OverlayApp() {
-  const [st, setSt] = useState<OverlayState>({ state: 'listening', caption: 'Listening…' });
+  const [st, setSt] = useState<OverlayState>({ state: 'listening', caption: '' });
+  // Hidden until the first message, so it can rise into view instead of appearing all at once.
+  const [shown, setShown] = useState(false);
   const phase = useRef<OverlayState['state']>('listening');
   const level = useRef(0);
   phase.current = st.state;
@@ -16,7 +18,13 @@ export function OverlayApp() {
     document.documentElement.style.background = 'transparent';
     document.body.style.background = 'transparent';
     const stops = [
-      listen<OverlayState>('overlay-state', (e) => setSt(e.payload)),
+      listen<OverlayState>('overlay-state', (e) => {
+        setSt(e.payload);
+        // A moment at the hidden position first, so the move is seen. A timer, not an animation frame:
+        // a window that has only just been shown may not be drawing yet.
+        const visible = e.payload.visible !== false;
+        setTimeout(() => setShown(visible), visible ? 60 : 0);
+      }),
       // Loudness goes straight from the worker: the microphone while you talk, the voice while it talks.
       listen<VoiceEvent>('voice', (e) => {
         const v = e.payload;
@@ -30,19 +38,26 @@ export function OverlayApp() {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex items-end justify-center p-2 select-none">
-      <div className="w-[340px] rounded-3xl bg-[#0a0e0d]/95 border border-white/10 shadow-2xl px-5 pt-3 pb-4 flex flex-col items-center gap-1.5">
+    <div className="h-screen w-screen flex items-end justify-center select-none overflow-hidden">
+      <div
+        style={{
+          opacity: shown ? 1 : 0,
+          transform: shown ? 'translateY(0) scale(1)' : 'translateY(70px) scale(0.82)',
+          transition: shown
+            ? 'opacity 420ms ease-out, transform 640ms cubic-bezier(0.2, 0.9, 0.25, 1.12)'
+            : 'opacity 300ms ease-in, transform 360ms ease-in',
+          willChange: 'transform, opacity',
+        }}
+      >
         <VoiceOrb
           state={st.state}
-          size={150}
+          size={260}
           inputLevel={level}
           outputLevel={level}
           color="#6ee7b7"
           colorTo="#7dd3fc"
-          fadeTo="#0a0e0d"
+          transparent
         />
-        <div className="text-[15px] font-medium text-slate-100 text-center">{st.caption}</div>
-        {st.text && <p className="text-[12.5px] leading-snug text-slate-400 text-center line-clamp-2">{st.text}</p>}
       </div>
     </div>
   );

@@ -9,8 +9,10 @@ import type { VoiceOrbState } from '../orb/VoiceOrb';
 export interface OverlayState {
   state: VoiceOrbState;
   caption: string;
-  /** What was heard, shown under the orb. */
+  /** What was heard (not shown by the floating orb, which is only the orb). */
   text?: string;
+  /** False tells the overlay to fade away before its window is hidden. */
+  visible?: boolean;
 }
 
 /**
@@ -40,10 +42,20 @@ export function useOverlay(active: boolean, payload: OverlayState) {
   const show = active && !focused;
 
   useEffect(() => {
-    invoke(show ? 'overlay_show' : 'overlay_hide').catch(() => {});
-  }, [show]);
+    if (show) {
+      // The window appears with the orb still hidden, then the orb rises into view.
+      invoke('overlay_show')
+        .catch(() => {})
+        .then(() => emit('overlay-state', { ...payload, visible: true }))
+        .catch(() => {});
+    } else {
+      // The orb fades away first; the desktop side hides the window once that has finished.
+      emit('overlay-state', { ...payload, visible: false }).catch(() => {});
+      invoke('overlay_hide', { delayMs: 420 }).catch(() => {});
+    }
+  }, [show]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (show) emit('overlay-state', payload).catch(() => {});
-  }, [show, payload.state, payload.caption, payload.text]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (show) emit('overlay-state', { ...payload, visible: true }).catch(() => {});
+  }, [payload.state, payload.caption, payload.text]); // eslint-disable-line react-hooks/exhaustive-deps
 }

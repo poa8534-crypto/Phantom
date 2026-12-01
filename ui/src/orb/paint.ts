@@ -54,6 +54,7 @@ export function paintDots(
   shift: number,
   spread: number,
   rMin: number,
+  fadeAlpha = 0,
 ): void {
   const n = buf.count;
   const zs = buf.zs;
@@ -105,9 +106,11 @@ export function paintDots(
       g += (c[1] - g) * m;
       b += (c[2] - b) * m;
     }
-    if (alpha !== lastAlpha) {
-      ctx.globalAlpha = alpha;
-      lastAlpha = alpha;
+    // On a see-through background the far side must fade away, not turn into dark dots.
+    const shown = fadeAlpha > 0 ? alpha * Math.max(0.04, 1 - fadeAlpha * w) : alpha;
+    if (shown !== lastAlpha) {
+      ctx.globalAlpha = shown;
+      lastAlpha = shown;
     }
     ctx.fillStyle = `rgb(${(r * 255) | 0},${(g * 255) | 0},${(b * 255) | 0})`;
     const rad = rs[d]!;
