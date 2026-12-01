@@ -21,6 +21,27 @@ export function moodOf(sentence: string): Mood {
 /** Speaking pace for each mood: brighter is a little quicker, careful and sorry a little slower. */
 export const SPEED: Record<Mood, number> = { calm: 1.0, upbeat: 1.06, careful: 0.94, sorry: 0.92, curious: 1.0 };
 
+/** The pitch for each mood (the worker also moves the pitch along each sentence): brighter is a little higher. */
+export const PITCH: Record<Mood, number> = { calm: 1.0, upbeat: 1.04, careful: 0.98, sorry: 0.97, curious: 1.02 };
+
+export type PaceIntent = 'faster' | 'slower' | 'normal';
+
+/** "Talk faster", "slow down", "normal speed": a spoken request about the pace, handled here, not by the model. */
+export function paceIntent(spoken: string): PaceIntent | null {
+  const t = spoken.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (t.split(' ').length > 9) return null; // a longer sentence is a question that only mentions speed
+  if (/\b(normal|regular|usual|default) (speed|pace)\b|\bnormal(ly)? again\b/.test(t)) return 'normal';
+  if (/\b(slow(er)? down|(talk|speak|go|read) (a (little|bit) )?(more )?slow(er|ly)?|slower)\b/.test(t)) return 'slower';
+  if (/\b(speed up|hurry up|(talk|speak|go|read) (a (little|bit) )?(more )?(fast(er)?|quick(er|ly)?)|faster|quicker)\b/.test(t)) return 'faster';
+  return null;
+}
+
+/** The next pace after a request: steps of 15 percent, from 0.7 to 1.6. */
+export function nextPace(pace: number, intent: PaceIntent): number {
+  const next = intent === 'normal' ? 1 : pace * (intent === 'faster' ? 1.15 : 1 / 1.15);
+  return Math.round(Math.min(1.6, Math.max(0.7, next)) * 100) / 100;
+}
+
 /** The orb's two colours for each mood. */
 export const TINT: Record<Mood, [string, string]> = {
   calm: ['#6ee7b7', '#7dd3fc'],

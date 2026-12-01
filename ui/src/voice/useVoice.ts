@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { speakable, sentences } from './speakable';
 import { ReplyStream } from './stream';
-import { ACKNOWLEDGEMENTS, moodOf, SPEED, type Mood } from './mood';
+import { ACKNOWLEDGEMENTS, moodOf, nextPace, paceIntent, PITCH, SPEED, type Mood } from './mood';
 import { api } from '../api';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
 import { voiceApi, type VoiceCommand, type VoiceEvent } from './client';
@@ -139,12 +139,24 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     }, delays[Math.min(tries, delays.length - 1)] * (tries >= delays.length ? 3 : 1));
   }, [send]);
 
-  // Say one sentence at the pace of its mood, and let the orb take that colour.
+  // The owner's pace ("talk faster"), kept between sessions. Every sentence is spoken at it, times its mood's pace.
+  const pace = useRef<number>(
+    (() => {
+      try {
+        const v = Number(localStorage.getItem('ctfdeck.voicePace'));
+        return v >= 0.7 && v <= 1.6 ? v : 1;
+      } catch {
+        return 1;
+      }
+    })(),
+  );
+
+  // Say one sentence at the pace and pitch of its mood, and let the orb take that colour.
   const speakPart = useCallback(
     (id: number, text: string) => {
       const m = moodOf(text);
       setMood(m);
-      send({ cmd: 'speak', id, text, speed: SPEED[m] });
+      send({ cmd: 'speak', id, text, speed: SPEED[m] * pace.current, pitch: PITCH[m] });
     },
     [send],
   );
@@ -176,6 +188,24 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           level.current = 0;
           waiting.current = null;
         }
+        else if (a.type === 'ask' && paceIntent(a.text)) {
+          // "Talk faster": done here, at once, without asking the model (which would only say it cannot).
+          setHeard(a.text);
+          const intent = paceIntent(a.text)!;
+          pace.current = nextPace(pace.current, intent);
+          try {
+            localStorage.setItem('ctfdeck.voicePace', String(pace.current));
+          } catch {
+            /* not kept, still used */
+          }
+          waiting.current = null;
+          stream.current = null;
+          const id = (streamId.current = ++speechId.current);
+          dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
+          const text = intent === 'normal' ? 'Okay, back to my normal pace.' : intent === 'faster' ? 'Sure, is this better?' : 'Okay, I will slow down.';
+          speakPart(id, text);
+          send({ cmd: 'speak_end', id });
+        }
         else if (a.type === 'ask') {
           setHeard(a.text);
           const { challengeId: id } = here.current;
@@ -191,9 +221,9 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
             ackTimer.current = null;
             if (!firstPiece.current && waiting.current && state.current.voiceOn && !workingNow.current && state.current.phase === 'thinking') {
               const text = ACKNOWLEDGEMENTS[ackIndex.current++ % ACKNOWLEDGEMENTS.length];
-              send({ cmd: 'speak', id: streamId.current, text, speed: 1.05 });
+              send({ cmd: 'speak', id: streamId.current, text, speed: 1.05 * pace.current });
             }
-          }, 700);
+          }, 2500); // only when the answer is really slow (a local model loading): a filler before every answer grates
           // The question goes as you said it. The cut-off reply stays in the conversation, marked as interrupted.
           ask.current(a.text, () => {
             // Only now is the conversation as it will be when the answer comes: an older reply that was still being

@@ -14,7 +14,9 @@ It is run directly, without a shell: no pipes, redirects, variables, globs or `&
 The student reads and approves every command before it runs.
 Only target the files and hosts of this challenge. No destructive commands, no denial of service,
 no password or flag guessing against a remote server.
-Never invent a flag: report one only if it appears in real output.";
+Never invent a flag: report one only if it appears in real output.
+Your speaking pace is set by the app: never say you cannot change it. If asked to talk faster or slower,
+say the student can just say \"talk faster\", \"slow down\" or \"normal speed\".";
 
 /// For a spoken web search. The page text is untrusted data, and the question is the only thing sent out.
 pub const WEB_SYSTEM: &str = "You answer a spoken question using web search.

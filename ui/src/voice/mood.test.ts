@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { moodOf, SPEED, TINT, ACKNOWLEDGEMENTS } from './mood.ts';
+import { moodOf, SPEED, TINT, ACKNOWLEDGEMENTS, paceIntent, nextPace } from './mood.ts';
 
 test('plain statements are calm, questions are curious', () => {
   assert.equal(moodOf('The file is a PNG.'), 'calm');
@@ -27,4 +27,19 @@ test('every mood has a pace and two colours, and the pace is never extreme', () 
 
 test('the acknowledgements are short and nothing like a command', () => {
   for (const a of ACKNOWLEDGEMENTS) assert.ok(a.length < 30 && !/[`/\\$]/.test(a), a);
+});
+
+test('spoken pace requests are understood, and questions about speed are not taken for one', () => {
+  assert.equal(paceIntent('talk faster'), 'faster');
+  assert.equal(paceIntent('Can you speak a little quicker?'), 'faster');
+  assert.equal(paceIntent('speed up'), 'faster');
+  assert.equal(paceIntent('Slow down please'), 'slower');
+  assert.equal(paceIntent('talk a bit slower'), 'slower');
+  assert.equal(paceIntent('normal speed'), 'normal');
+  assert.equal(paceIntent('what does this file contain'), null);
+  assert.equal(paceIntent('why is my exploit running slower than the one on the server today'), null);
+  assert.equal(nextPace(1, 'faster'), 1.15);
+  assert.equal(nextPace(1.6, 'faster'), 1.6);
+  assert.equal(nextPace(0.7, 'slower'), 0.7);
+  assert.equal(nextPace(1.32, 'normal'), 1);
 });
