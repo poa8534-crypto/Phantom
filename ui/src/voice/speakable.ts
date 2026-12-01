@@ -21,12 +21,20 @@ const INDENTED_CODE = /^(?: {4,}|\t)(?![-*+]\s|\d+[.)]\s)\S.*$/gm;
 // One bare word, such as a tool name. Anything else in backticks is code and stays on screen.
 const BARE_WORD = /^[A-Za-z][A-Za-z0-9_-]{1,20}$/;
 
+const WEB_LEAD = /^\s*(?:please\s+)?(?:can you\s+)?(?:search(?:\s+the\s+web|\s+online)?(?:\s+for)?|look\s+up|look\s+online\s+for|google|find\s+out)\s+(?=\S)/i;
+/** A spoken request to search the web ("search for ...", "look up ..."). */
+export const isWebSearch = (spoken: string): boolean => WEB_LEAD.test(spoken);
+/** The question without the "search for". */
+export const webQuestion = (spoken: string): string => spoken.replace(WEB_LEAD, '').trim() || spoken;
+
 /** Turn a reply written for the screen into text that is fine to speak. */
 export function speakable(reply: string, opts: { pointers?: boolean } = {}): string {
   const pointers = opts.pointers ?? true;
   let hasCommand = false;
   let hasCode = false;
 
+  // Sources are for the screen: never read out.
+  reply = reply.replace(/^\s*SRC:.*$/gm, ' ');
   let text = reply.replace(FENCE, (_all, lang: string) => {
     if (lang === 'run') hasCommand = true;
     else hasCode = true;

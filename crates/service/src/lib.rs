@@ -194,7 +194,24 @@ impl Service {
             .transpose()?;
         self.stop.store(false, Ordering::SeqCst);
         let tools = bridge::tool_list();
-        let mut request = {
+        let web = args["web"] == true;
+        if web && provider != Provider::Claude {
+            return Err("web search needs Claude".into());
+        }
+        let mut request = if web {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            deck.store.audit(c.id, "you", "searched the web", &deck_core::memory::shorten(prompt, 200))?;
+            // Only the question leaves this computer: no challenge files, notes or target.
+            Request {
+                system: deck_core::assistant::WEB_SYSTEM.to_string(),
+                prompt: deck_core::memory::shorten(prompt, 1_000),
+                image: None,
+                schema: None,
+                cancel: Default::default(),
+                web: true,
+            }
+        } else {
             let deck = lock(&self.deck);
             let c = bridge::challenge(&deck, id)?;
             if provider == Provider::Claude && bridge::investigate::must_stay_local(&deck, &c)? {

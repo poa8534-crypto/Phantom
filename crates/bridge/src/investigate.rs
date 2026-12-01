@@ -353,7 +353,7 @@ pub fn request(deck: &Deck, c: &Challenge, role: Role, provider: Provider) -> Re
         // Claude cannot be constrained to a schema, so it is told the shape.
         prompt += &format!("\n## Reply with JSON following this schema\n{schema}\n");
     }
-    Ok(Request { system, prompt, image: None, schema: schema(role), cancel: Default::default() })
+    Ok(Request { system, prompt, image: None, schema: schema(role), cancel: Default::default(), web: false })
 }
 
 /// The JSON object in a reply, even if wrapped in text or a code fence.

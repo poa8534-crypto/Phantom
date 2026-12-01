@@ -7,6 +7,7 @@ import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { VoiceStage, type StageTask } from './components/VoiceStage';
 import { useVoice } from './voice/useVoice';
+import { isWebSearch, webQuestion } from './voice/speakable';
 import { useOverlay } from './voice/overlay';
 import type { VoiceOrbState } from './orb/VoiceOrb';
 import { ResizeHandle, usePersistentFlag, usePersistentNumber } from './layout';
@@ -222,7 +223,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   };
 
   /** Returns false if it failed, so the question can be put back. */
-  const handleSendCommand = async (prompt: string, imageBase64?: string) => {
+  const handleSendCommand = async (prompt: string, imageBase64?: string, web = false) => {
     if (isBusy || running) return false;
     let targetId = home && !homeTargetId ? null : (activeChallenge?.id ?? null);
     if (home && !homeTargetId) {
@@ -249,7 +250,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     setIsBusy(true);
     setPendingPrompt(prompt);
     try {
-      return await apply(api.ask(targetId, modelId, prompt, imageBase64));
+      return await apply(api.ask(targetId, web ? 'claude' : modelId, web ? webQuestion(prompt) : prompt, imageBase64, web));
     } finally {
       // Whatever happens, the pane must not stay stuck on "Working".
       setPendingPrompt('');
@@ -271,7 +272,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     onAsk: async (text, onStart) => {
       for (let i = 0; i < 40 && busyRef.current; i++) await new Promise((r) => setTimeout(r, 100));
       onStart(); // from here on, reply pieces are this question's
-      return sendRef.current(text); // the newest handler, not the one from the render that started waiting
+      // "Search for ...": a web search, with only the question sent out. Typed text never does this.
+      return sendRef.current(text, undefined, isWebSearch(text)); // the newest handler, not the one from the render that started waiting
     },
     // Only the reply being written is cancelled: a running command or agent is never touched, and the cut-off
     // reply is saved as what was said so far, not as an error.

@@ -62,6 +62,8 @@ pub struct Request {
     pub schema: Option<Value>,
     /// Set from another thread to give up on the reply.
     pub cancel: Arc<AtomicBool>,
+    /// Let Claude use its built-in web search (and nothing else). Ignored by local models.
+    pub web: bool,
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -530,10 +532,12 @@ fn claude_with(program: &str, request: &Request, on_text: &mut dyn FnMut(&str)) 
     let message = json!({"type": "user", "message": {"role": "user", "content": content}});
 
     let folder = private_folder()?;
+    let tools = if request.web { "WebSearch" } else { "" };
     let mut command = Command::new("timeout");
     command
         // `--foreground` keeps Claude in this process group, so it is stopped with us.
-        .args(["--foreground", "600", program, "-p", "--safe-mode", "--tools", ""])
+        .args(["--foreground", "600", program, "-p", "--safe-mode", "--tools", tools])
+        .args(if request.web { vec!["--allowedTools", "WebSearch"] } else { vec![] })
         .args(["--strict-mcp-config", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"])
         .args(["--no-session-persistence", "--system-prompt", &request.system])
@@ -615,6 +619,22 @@ mod tests {
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    #[test]
+    fn only_a_web_request_gets_the_search_tool() {
+        let dir = temp_dir("fake-claude-args");
+        let (script, log) = (dir.join("claude"), dir.join("args"));
+        std::fs::write(&script, format!("#!/bin/sh\ncat >/dev/null &\necho \"$@\" > {}\nprintf '%s\\n' '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\"}}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut request = test_request(Arc::new(AtomicBool::new(false)));
+        claude_with(script.to_str().unwrap(), &request, &mut |_| {}).unwrap();
+        let plain = std::fs::read_to_string(&log).unwrap();
+        assert!(!plain.contains("WebSearch"), "{plain}");
+        request.web = true;
+        claude_with(script.to_str().unwrap(), &request, &mut |_| {}).unwrap();
+        let web = std::fs::read_to_string(&log).unwrap();
+        assert!(web.contains("--tools WebSearch --allowedTools WebSearch"), "{web}");
+    }
 
     #[test]
     fn claude_is_passed_on_as_it_is_written_not_when_it_ends() {
@@ -790,6 +810,7 @@ S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
             image: None,
             schema: None,
             cancel,
+            web: false,
         }
     }
 

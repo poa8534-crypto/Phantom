@@ -182,6 +182,7 @@ impl Deck {
             image,
             schema: None,
             cancel: Default::default(),
+            web: false,
         })
     }
 

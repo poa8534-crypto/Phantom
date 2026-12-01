@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sentences, SPEAK_LIMIT, speakable } from './speakable.ts';
+import { sentences, SPEAK_LIMIT, speakable , isWebSearch, webQuestion } from './speakable.ts';
 
 test('plain prose is spoken as it is', () => {
   assert.equal(speakable('The file is a PNG. Check for hidden data.'), 'The file is a PNG. Check for hidden data.');
@@ -62,4 +62,14 @@ test('addresses, short paths and tilde-fenced code are not read out', () => {
   const out = speakable('The host 192.168.1.20:8080 serves /etc/passwd and ~/notes.txt.\n~~~\nsecret dump\n~~~');
   for (const bad of ['192.168', '8080', 'passwd', 'notes.txt', 'secret dump']) assert.ok(!out.includes(bad), `${bad} leaked: ${out}`);
   assert.match(out, /an address/);
+});
+
+test('web search phrases, and sources are never spoken', () => {
+  assert.equal(isWebSearch('search for the latest rust version'), true);
+  assert.equal(isWebSearch('Look up CVE 2024 3094'), true);
+  assert.equal(isWebSearch('what does this file contain'), false);
+  assert.equal(isWebSearch('search'), false);
+  assert.equal(webQuestion('search the web for rust version'), 'rust version');
+  const said = speakable('Rust is at 1.100. Should I proceed?\nSRC: https://blog.rust-lang.org/x');
+  assert.ok(!said.includes('SRC') && !said.includes('link') && said.startsWith('Rust is at 1.100. Should I proceed?'), said);
 });
