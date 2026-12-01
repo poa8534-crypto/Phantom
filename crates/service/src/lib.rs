@@ -534,6 +534,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelling_a_reply_reaches_it_and_never_touches_a_running_tool() {
+        let root = std::env::temp_dir().join(format!("deck-cancel-{}", std::process::id()));
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        // Nothing is being written: the command is accepted and does nothing.
+        assert!(service.call("cancel_reply", &json!({}), true, &quiet).is_ok());
+        assert!(!service.stop.load(Ordering::SeqCst), "cancelling a reply must not raise the tools' stop flag");
+        // A reply in progress has its own flag; cancel_reply sets that one only.
+        let flag = Arc::new(AtomicBool::new(false));
+        *lock(&service.reply_cancel) = Some(flag.clone());
+        service.call("cancel_reply", &json!({}), true, &quiet).unwrap();
+        assert!(flag.load(Ordering::SeqCst), "the reply's own flag was not set");
+        assert!(!service.stop.load(Ordering::SeqCst), "a running tool or agent would have been stopped");
+        // The old `stop` still stops everything, the reply included.
+        let flag2 = Arc::new(AtomicBool::new(false));
+        *lock(&service.reply_cancel) = Some(flag2.clone());
+        service.call("stop", &json!({}), true, &quiet).unwrap();
+        assert!(flag2.load(Ordering::SeqCst) && service.stop.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn a_slow_step_is_stopped_and_says_so() {
         let root = std::env::temp_dir().join(format!("deck-slow-{}", std::process::id()));
         let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };

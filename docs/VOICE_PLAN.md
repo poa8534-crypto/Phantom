@@ -79,10 +79,10 @@ Interruption rules (worker):
 3. If it was a click or a cough (under 300 ms): resume at full volume. Nothing is lost.
 4. "Hey Jarvis" during speech always interrupts. Its own voice saying "Jarvis" must not trigger it (the speech is excluded from the wake model while it plays, or echo-cancelled).
 
-Cancel rules (interface), because the backend has one shared stop flag:
-- Cancel only while a **reply** is being written. Never while a command or an agent is running (it would kill the student's tool).
-- A cancelled request is a normal outcome in voice, not an error.
-- The next question carries a short note of what was spoken before the cut, so the assistant can answer what the owner actually heard.
+Cancel rules (built; the backend now has a reply-only cancel):
+- `cancel_reply` stops only the reply being written; `stop` still stops everything. A running command or agent is never touched by an interruption.
+- A cancelled reply is a normal outcome, not an error: what was written is kept in the conversation, marked "(interrupted)", with no red card. An unfinished command block is dropped, so half a command is never offered.
+- The next question goes exactly as you said it. (An earlier design added a "[you were interrupted while saying ...]" line to it; that showed up in your own chat bubble, so it was dropped. The worker still reports what had been said in the `interrupted` event, kept for a later, invisible use.)
 
 ## 5. Phases (each with a numeric target and a scripted test; commit per phase)
 
@@ -113,7 +113,7 @@ Cancel rules (interface), because the backend has one shared stop flag:
 
 - P1: `ui/src/voice/stream.ts` speaks the reply as its pieces arrive (never from inside an open code block); the worker keeps one player per reply (`speak` per sentence, then `speak_end`). Tests: `ui/src/voice/stream.test.ts`.
 - P2: the worker keeps listening while it speaks, dips its voice at the first clear speech frame, stops after about 0.22 s of sustained speech and reports `interrupted{id, spoken_text}`. Test: `voice/bench/interrupt_test.py` (stops 487 ms after the first word; a cough is ignored; the reply otherwise finishes).
-- P3 (interface half): after a cut, the next question carries a note of what was actually heard; the reply is cancelled only while no tool or agent runs. The Backend half (a reply-only cancel without a failure note) is requested in COORDINATION.md. Until then an interruption may leave a red "cancelled" card in the chat.
+- P3: the backend half is done (see section 6): `cancel_reply`, partial reply kept, no failure note. See section 9 for the later change to the note.
 - Not yet: P4 (wake phrase while it speaks), P5 (echo cancellation for speakers; interruption is on by default and assumes a headset), P6 (acknowledgements, pace, emotion), P7 (tuning redesign).
 
 ## 9. Review of P1 and P2 (Opus 5.5, read-only) and what was done
@@ -132,3 +132,9 @@ Fixed, each with a test where one can be written without a microphone:
 P5 (echo cancellation for room speakers): built as `EchoCanceller` in the worker. It runs PipeWire's WebRTC canceller as its own small process (two virtual devices while it runs; nothing written to the system configuration; it dies with the worker), is off unless you tick "I am using speakers", and lets interruption work on speakers. `voice/bench/echo_test.py` proves it starts and stops cleanly and never changes your default devices. **How many decibels of echo it removes has NOT been measured**: that needs a real speaker and microphone in a room. Try it on speakers and tell me if it still interrupts itself.
 
 P4 ("Hey Jarvis" while it speaks): a reply is only ever spoken during a conversation, when the worker is already in talk mode; there, "Hey Jarvis, wait" interrupts like any speech and the phrase is stripped from the question (self-test: a leading 'hey jarvis' is not part of the question).
+
+## 10. What has and has not been verified
+
+Verified by scripts, with no microphone and no sound (a WAV file stands in for the microphone): interruption timing (about 0.46 to 0.49 s from the first word to the stop), that a cough does not interrupt, that the whole of what you say while cutting in is heard and its end reported, the order of events, reply streaming in any cut of pieces, the backend cancel (its command path and that it never raises the tools' stop flag), the echo canceller's lifecycle, the tuning recorder and scorer.
+
+NOT verified, because it needs you, your headset and a room: how it feels live; whether the headset's own voice leaks into its microphone and makes it cut itself off (the knobs are `INTERRUPT_FRAMES` and the 0.8 speech threshold in `voice/worker.py`); how many decibels of echo the canceller removes on speakers; the scores of the tuning scorer on your voice (the numbers seen so far came from a generated voice and say nothing about yours). P4 is covered by reasoning and the self-test of the wake-phrase prefix, not by its own test.

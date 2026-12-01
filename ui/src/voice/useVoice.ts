@@ -41,6 +41,8 @@ interface Waiting {
   challengeId: string;
   /** The last message before the question; the answer is the first agent message after it. */
   lastId: string;
+  /** The question has really been sent (until then no stored message can be its answer). */
+  started?: boolean;
 }
 
 /** The owner ticked the interrupt box themselves (a wired headset, say): trust it even where no headset was detected. */
@@ -100,7 +102,6 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   // The reply being spoken as it is written, and what the owner heard of the last one that was cut off.
   const stream = useRef<ReplyStream | null>(null);
   const streamId = useRef(0);
-  const cutNote = useRef<{ text: string; at: number; challengeId: string } | null>(null);
   const cancelReply = useRef(onCancelReply);
   cancelReply.current = onCancelReply;
   const workingNow = useRef(working);
@@ -178,18 +179,13 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         }
         else if (a.type === 'ask') {
           setHeard(a.text);
-          const { challengeId: id, messages: now } = here.current;
-          waiting.current = { challengeId: id, lastId: now[now.length - 1]?.id ?? '' };
+          const { challengeId: id } = here.current;
+          waiting.current = { challengeId: id, lastId: '', started: false }; // the last message is noted when the question is really sent
           // Speak the answer as it is written, one reply per id. The stream is created when the question is really
           // sent (below): pieces that arrive before that belong to an older reply and are ignored.
           stream.current = null;
           firstPiece.current = false;
           streamId.current = ++speechId.current;
-          // If the last answer was cut off, the assistant is told what was actually heard of it: only if it was
-          // recent and in this same conversation, and only as plain words (no brackets, quotes or code).
-          const note = cutNote.current;
-          cutNote.current = null;
-          const heardBefore = note && Date.now() - note.at < 120_000 && note.challengeId === id ? note.text : '';
           // If the answer is slow to start, say something short rather than leave silence (a person would).
           clearAck();
           ackTimer.current = setTimeout(() => {
@@ -199,8 +195,12 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
               send({ cmd: 'speak', id: streamId.current, text, speed: 1.05 });
             }
           }, 700);
-          const prompt = heardBefore ? `[You were interrupted while saying: \u201c${heardBefore}\u201d]\n${a.text}` : a.text;
-          ask.current(prompt, () => {
+          // The question goes as you said it. The cut-off reply stays in the conversation, marked as interrupted.
+          ask.current(a.text, () => {
+            // Only now is the conversation as it will be when the answer comes: an older reply that was still being
+            // stored while we waited for the turn must not be mistaken for this answer.
+            const latest = here.current.messages;
+            if (waiting.current) waiting.current = { ...waiting.current, lastId: latest[latest.length - 1]?.id ?? '', started: true };
             stream.current = new ReplyStream();
           }).then((ok) => {
             if (!ok) {
@@ -271,8 +271,6 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           // Only the reply it was speaking now is affected; an interruption of an older one is ignored here.
           if (e.id === streamId.current || e.id === 0) {
             clearAck();
-            const words = e.spoken_text.replace(/[\[\]\u201c\u201d"`\n\r]+/g, ' ').replace(/\s+/g, ' ').trim().slice(-300);
-            cutNote.current = words ? { text: words, at: Date.now(), challengeId: here.current.challengeId } : null;
             stream.current = null; // do not speak the rest of that reply
             // Stop it being written only while it is still being written. (Only the reply is cancelled, so a
             // running command or agent is never affected.)
@@ -374,11 +372,13 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       dispatchRef.current({ type: 'no-speech' });
       return;
     }
+    if (!w.started) return; // still waiting for the turn to be free: an older reply must not be taken for the answer
     const from = w.lastId ? messages.findIndex((m) => m.id === w.lastId) : -1;
     if (w.lastId && from < 0) return;
     // The answer is the first agent message after the question, not a later tool or agent message.
     const reply = messages.slice(from + 1).find((m) => m.role === 'agent');
     if (!reply || spokenFor.current === reply.id) return;
+    if (/\(interrupted( before it said anything)?\)\s*$/.test(reply.text)) return; // what you cut off is not read out again
     spokenFor.current = reply.id;
     waiting.current = null;
     const live = stream.current;
