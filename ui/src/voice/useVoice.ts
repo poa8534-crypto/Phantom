@@ -61,6 +61,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   alwaysOnRef.current = alwaysOn;
   const [wakePhrase, setWakePhrase] = useState<string | null>(null);
   const lastTick = useRef(0);
+  const rearmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rearmTries = useRef(0);
   // False from pressing the button until the microphone is actually live: speech before that is lost.
   const [live, setLive] = useState(false);
   const heardSomething = useRef(false);
@@ -82,6 +84,25 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   const send = useCallback((cmd: VoiceCommand) => {
     queue.current = queue.current.then(() => voiceApi.send(cmd)).catch((e) => notice.current(String(e)));
   }, []);
+
+  // The microphone was lost (the headset's link stalled, the worker died). With always-on listening, keep
+  // trying to start again, slower each time, instead of leaving the switch lit while nothing is listening.
+  const scheduleRearm = useCallback(() => {
+    if (!alwaysOnRef.current) return;
+    if (rearmTimer.current !== null) clearTimeout(rearmTimer.current);
+    const delays = [1500, 3000, 6000, 12000, 20000];
+    const tries = rearmTries.current;
+    if (tries >= delays.length) {
+      notice.current('Could not get the microphone back. Turn "Hey Jarvis" off and on to try again.');
+      return;
+    }
+    rearmTries.current = tries + 1;
+    rearmTimer.current = setTimeout(() => {
+      rearmTimer.current = null;
+      if (alwaysOnRef.current && !state.current.voiceOn) send({ cmd: 'arm' });
+      else if (alwaysOnRef.current) scheduleRearm(); // in a conversation: try again afterwards
+    }, delays[tries]);
+  }, [send]);
 
   const dispatch = useCallback(
     (ev: TurnEvent) => {
@@ -139,6 +160,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           break;
         case 'listening':
           setLive(true);
+          rearmTries.current = 0; // the microphone is live again
           break;
         case 'ready':
           setWakePhrase(e.wake ?? null);
@@ -183,20 +205,30 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           setTurn(state.current);
           setLive(false);
           level.current = 0;
-          notice.current('The microphone stopped (the headset may have disconnected). Voice is off.');
+          if (alwaysOnRef.current) {
+            if (rearmTries.current === 0) notice.current('The microphone stopped (the headset may have disconnected). Reconnecting…');
+            scheduleRearm();
+          } else {
+            notice.current('The microphone stopped (the headset may have disconnected). Voice is off.');
+          }
           break;
         case 'exited':
           state.current = initialTurn();
           setTurn(state.current);
           setLive(false);
-          notice.current('The voice worker stopped.');
+          if (alwaysOnRef.current) {
+            if (rearmTries.current === 0) notice.current('The voice worker stopped. Restarting…');
+            scheduleRearm();
+          } else {
+            notice.current('The voice worker stopped.');
+          }
           break;
       }
     });
     return () => {
       stop.then((f) => f());
     };
-  }, [level]);
+  }, [level, scheduleRearm]);
 
   // Load the speech models as the app opens, so the first press of the microphone is heard at once.
   useEffect(() => {
@@ -316,7 +348,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       } catch {
         /* storage unavailable */
       }
-      if (on) send({ cmd: 'arm' });
+      // Mid-conversation, the conversation finishes first: its end goes back to waiting for the phrase.
+      if (on && !state.current.voiceOn) send({ cmd: 'arm' });
       // Turning it off in the middle of a conversation lets that conversation finish; the microphone closes at its end.
       else if (!state.current.voiceOn) send({ cmd: 'disarm' });
     },

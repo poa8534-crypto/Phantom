@@ -23,6 +23,8 @@ export function OverlayApp() {
         // A moment at the hidden position first, so the move is seen. A timer, not an animation frame:
         // a window that has only just been shown may not be drawing yet.
         const visible = e.payload.visible !== false;
+        // A window that was hidden may not have told the page it is visible again; the orb restarts on this.
+        if (visible) document.dispatchEvent(new Event('visibilitychange'));
         setTimeout(() => setShown(visible), visible ? 60 : 0);
       }),
       // Loudness goes straight from the worker: the microphone while you talk, the voice while it talks.

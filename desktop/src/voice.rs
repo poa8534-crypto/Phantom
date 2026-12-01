@@ -88,9 +88,23 @@ fn ready_reason() -> Option<String> {
     None
 }
 
+/// The worker's log. Appended to, so a restart does not erase the evidence; started afresh only when it grows large.
 fn log_file() -> Option<File> {
     let path = data().parent()?.join("voice-worker.log");
-    OpenOptions::new().create(true).write(true).truncate(true).open(path).ok()
+    let big = std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false);
+    OpenOptions::new().create(true).append(true).truncate(false).open(&path).ok().inspect(|_| {
+        if big {
+            let _ = std::fs::write(&path, "");
+        }
+    })
+}
+
+/// One line in the worker's log, from this side.
+fn note(message: &str) {
+    if let Some(mut file) = log_file() {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 86_400).unwrap_or(0);
+        let _ = writeln!(file, "{:02}:{:02}:{:02}Z app: {message}", secs / 3600, secs % 3600 / 60, secs % 60);
+    }
 }
 
 impl Voice {
@@ -137,11 +151,19 @@ impl Voice {
                     // scripts (a window that is minimised or behind others runs them late, which lost the orb).
                     let heard = event["event"] == "wake";
                     let _ = window.emit("voice", event);
-                    if heard
-                        && !window.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false)
-                        && overlay_show(window.clone()).is_ok()
-                    {
-                        let _ = window.emit("overlay-state", json!({"state": "listening", "caption": "Listening…", "visible": true}));
+                    if heard {
+                        let focused = window.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
+                        if focused {
+                            note("wake: the main window is in front, so the in-app screen is used, not the overlay");
+                        } else {
+                            match overlay_show(window.clone()) {
+                                Ok(()) => {
+                                    let _ = window.emit("overlay-state", json!({"state": "listening", "caption": "Listening…", "visible": true}));
+                                    note("wake: overlay shown");
+                                }
+                                Err(e) => note(&format!("wake: the overlay could not be shown: {e}")),
+                            }
+                        }
                     }
                 }
             }

@@ -3,7 +3,7 @@
 import { emit } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { VoiceOrbState } from '../orb/VoiceOrb';
 
 export interface OverlayState {
@@ -40,6 +40,17 @@ export function useOverlay(active: boolean, payload: OverlayState) {
   }, []);
 
   const show = active && !focused;
+  const wasActive = useRef(false);
+
+  // However the orb got on screen (this window decided to, or the desktop side showed it the instant the phrase
+  // was heard), it goes away when the conversation ends.
+  useEffect(() => {
+    if (wasActive.current && !active) {
+      emit('overlay-state', { ...payload, visible: false }).catch(() => {});
+      invoke('overlay_hide', { delayMs: 420 }).catch(() => {});
+    }
+    wasActive.current = active;
+  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (show) {

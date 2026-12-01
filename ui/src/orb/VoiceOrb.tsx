@@ -257,6 +257,8 @@ export function VoiceOrb({
         cancelAnimationFrame(raf);
         last = 0;
       } else if (running) {
+        // One chain only: a window that comes back may or may not have kept its old one.
+        cancelAnimationFrame(raf);
         raf = requestAnimationFrame(frame);
       }
     };

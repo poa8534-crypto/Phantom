@@ -12,7 +12,10 @@ interrupt, what to say. The interface owns that (ui/src/voice/turns.ts). This
 process only hears, writes down and speaks, and reports levels so the orb can move.
 
 Commands, on stdin:
-    {"cmd": "start"}                  open the microphone and start listening
+    {"cmd": "warm"}                   (handled by the desktop app: just launches this process)
+    {"cmd": "arm"} / {"cmd": "rearm"}  listen for the wake phrase only; nothing is recorded or transcribed until it is heard
+    {"cmd": "disarm"}                 close the microphone
+    {"cmd": "start"}                  open the microphone and start a conversation
     {"cmd": "stop"}                   close the microphone
     {"cmd": "finish"}                 the turn is over: transcribe what was recorded
     {"cmd": "discard"}                it was noise: throw the recording away
@@ -24,6 +27,10 @@ Commands, on stdin:
 Events, on stdout:
     {"event": "ready", "stt": "small.en", "voice": "en_US-lessac-medium"}
     {"event": "source", "name": "alsa_input...", "description": "Built-in Audio Analog Stereo"}
+    {"event": "listening", "mode": "wake"|"talk", ...timings}   the microphone is live
+    {"event": "wake", "phrase": "hey jarvis", "score": 0.98}     the wake phrase was heard; a conversation begins
+    {"event": "mode", "mode": "wake"|"talk"}                    what is being listened for changed
+    {"event": "mic_lost"}                                       the microphone could not be recovered
     {"event": "vad", "speaking": true}
     {"event": "level", "level": 0.42}                  microphone, 0 to 1, about 30 times a second
     {"event": "transcript", "text": "...", "final": true, "ms": 640}
@@ -523,8 +530,9 @@ class WakeWord:
 
     phrase = "hey jarvis"
     CHUNK = 1280  # 80 ms at 16 kHz: what the model takes at a time
-    THRESHOLD = float(os.environ.get("CTFDECK_WAKE_THRESHOLD", "0.6"))
-    HITS = 2  # chunks in a row above the threshold: one blip is not a call
+    THRESHOLD = float(os.environ.get("CTFDECK_WAKE_THRESHOLD", "0.5"))
+    HITS = 2  # chunks in a row above the threshold: one blip is not a call...
+    FIRE_NOW = 0.8  # ...unless it is a clear one: a quick "hey jarvis" can peak for a single chunk
 
     def __init__(self) -> None:
         import warnings
@@ -537,6 +545,8 @@ class WakeWord:
         self.model = Model(wakeword_model_paths=[str(path)])
         self.buf = np.zeros(0, dtype=np.int16)
         self.hits = 0
+        self.debug = os.environ.get("CTFDECK_WAKE_DEBUG") == "1"
+        self._peak, self._sumsq, self._n, self._t = 0.0, 0.0, 0, time.monotonic()
 
     def reset(self) -> None:
         self.buf = np.zeros(0, dtype=np.int16)
@@ -549,13 +559,21 @@ class WakeWord:
     def feed(self, frame: np.ndarray) -> float | None:
         """Hand over audio. Returns the score when the phrase was just heard."""
         self.buf = np.concatenate([self.buf, (np.clip(frame, -1.0, 1.0) * 32767).astype(np.int16)])
+        if self.debug:
+            self._sumsq += float(np.sum(np.square(frame)))
+            self._n += len(frame)
         found = None
         while len(self.buf) >= self.CHUNK:
             chunk, self.buf = self.buf[: self.CHUNK], self.buf[self.CHUNK :]
             score = max(self.model.predict(chunk).values())
+            self._peak = max(self._peak, score)
             self.hits = self.hits + 1 if score >= self.THRESHOLD else 0
-            if self.hits >= self.HITS:
+            if self.hits >= self.HITS or score >= self.FIRE_NOW:
                 found, self.hits = float(score), 0
+        if self.debug and time.monotonic() - self._t >= 1.0:
+            rms = (self._sumsq / max(1, self._n)) ** 0.5
+            print(f"[wake] best score {self._peak:.2f} (needs {self.THRESHOLD}) | mic {20 * np.log10(max(rms, 1e-6)):.0f} dBFS", file=sys.stderr, flush=True)
+            self._peak, self._sumsq, self._n, self._t = 0.0, 0.0, 0, time.monotonic()
         return found
 
 
@@ -576,10 +594,14 @@ class Listener:
         self.barge_in = False
         self.source: str | None = None
         self.skip_frames = 0  # frames to drop at the start (the pop after a headset changes mode)
+        self.address: str | None = None  # the Bluetooth headset in use, if that is the microphone
         self.lock = threading.Lock()
         self.utt = Utterance()
 
     def start(self, mode: str = "talk") -> None:
+        if mode == "wake" and self.wake is None:
+            emit(event="error", message="the wake word engine is not installed")  # never fall into talk mode by accident
+            return
         if self.thread and self.thread.is_alive():
             # The microphone is already open: only change what is listened for. No restart, no delay.
             self.set_mode(mode)
@@ -596,6 +618,7 @@ class Listener:
         self.source = picked[0]
         label = picked[1]
         address = bt_address(picked[0]) if picked[0].startswith("bluez_input") else None
+        self.address = address
         if address:
             # A Bluetooth headset has no microphone in music mode. Switch to call mode while listening.
             dev = bt_device(address)
@@ -618,15 +641,30 @@ class Listener:
         self.reset_gate.set()
         with self.lock:
             self.utt = Utterance()
+        proc = self._open_stream()
+        timing["setup_ms"] = int((time.monotonic() - t0) * 1000)
+        self.thread = threading.Thread(target=self._run, args=(proc, t0, timing), name="listener", daemon=True)
+        self.thread.start()
+
+    def _open_stream(self) -> subprocess.Popen:
         proc = subprocess.Popen(
             ["pw-record", "--target", self.source, "--rate", str(RATE), "--channels", "1", "--format", "s16", "--latency", "32ms", "-"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
         self.proc = proc
-        timing["setup_ms"] = int((time.monotonic() - t0) * 1000)
-        self.thread = threading.Thread(target=self._run, args=(proc, t0, timing), name="listener", daemon=True)
-        self.thread.start()
+        return proc
+
+    def _reopen(self, old: subprocess.Popen) -> subprocess.Popen:
+        """The microphone went quiet: bring it back. A headset may have been switched to music mode by something else."""
+        if old.poll() is None:
+            old.kill()
+        time.sleep(0.4)
+        if self.address:
+            _, changed = bt_switch(self.address, ("headset-head-unit", "headset-head-unit-cvsd"))
+            time.sleep(0.5 if changed else 0.1)
+            self.skip_frames = 10 if changed else 0
+        return self._open_stream()
 
     def set_mode(self, mode: str) -> None:
         """Switch between waiting for the wake phrase and a conversation, with the microphone left open."""
@@ -636,9 +674,7 @@ class Listener:
         with self.lock:
             self.utt.take()
         self.mode = mode
-        self.reset_gate.set()
-        if mode == "wake" and self.wake is not None:
-            self.wake.reset()
+        self.reset_gate.set()  # the listener thread resets the detectors; they are only used there
         emit(event="mode", mode=mode)
 
     def stop(self) -> None:
@@ -676,18 +712,30 @@ class Listener:
         count = 0
         want = FRAME * 2
         try:
-            stalled = 0
+            stalls = 0
+            recoveries = 0
             while not self.stop_flag.is_set():
                 raw = read_audio(proc, want)
                 if len(raw) < want:
-                    if proc.poll() is None and not self.stop_flag.is_set() and not raw:
-                        # Alive but silent: the headset's stream stopped. Give it a moment, then say so.
-                        stalled += 1
-                        if stalled < 2:
+                    if self.stop_flag.is_set():
+                        break
+                    stalls += 1
+                    gone = proc.poll() is not None
+                    if gone or stalls >= 2:
+                        # Nothing for a few seconds, or the recorder died: the headset's link stalled, or something
+                        # switched it back to music mode. Try to bring it back before giving up.
+                        if recoveries < 3:
+                            recoveries += 1
+                            print(time.strftime("%H:%M:%S") + f" microphone stopped; reopening ({recoveries}/3)", file=sys.stderr, flush=True)
+                            proc = self._reopen(proc)
+                            stalls = 0
                             continue
                         emit(event="error", message="the microphone stopped delivering audio")
-                    break
-                stalled = 0
+                        break
+                    continue
+                stalls = 0
+                if count > 60:
+                    recoveries = 0  # steady audio again: a later loss is a new one
                 if self.skip_frames > 0:
                     self.skip_frames -= 1
                     continue
@@ -702,6 +750,8 @@ class Listener:
                     self.reset_gate.clear()
                     gate = Gate()
                     self.vad.reset()
+                    if self.wake is not None:
+                        self.wake.reset()
                 frame = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
                 count += 1
                 if count % 2 == 0 and self.mode == "talk":  # about 15 a second is plenty for the orb
@@ -735,7 +785,7 @@ class Listener:
                         gate = Gate()
                         self.vad.reset()
                         emit(event="wake", phrase=self.wake.phrase, score=round(score, 2))
-                        print(f"wake heard (score {score:.2f})", file=sys.stderr, flush=True)
+                        print(time.strftime("%H:%M:%S") + f" wake heard (score {score:.2f})", file=sys.stderr, flush=True)
                         if self.speaker is not None and CHIME:
                             threading.Thread(target=self.speaker.chime, daemon=True).start()
                     continue
@@ -762,7 +812,8 @@ class Listener:
             if proc.poll() is None:
                 proc.kill()
             if not self.stop_flag.is_set():
-                # Not asked to stop: the headset left, or the recorder died.
+                # Not asked to stop and recovery did not work: the headset left, or the recorder died.
+                print(time.strftime("%H:%M:%S") + " microphone lost", file=sys.stderr, flush=True)
                 restore_headsets()
                 emit(event="mic_lost")
 
