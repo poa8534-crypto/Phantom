@@ -4,6 +4,7 @@ import { api } from './api';
 import { ChatCommandPane } from './components/ChatCommandPane';
 import { ExecutionStudio } from './components/ExecutionStudio';
 import { Sidebar } from './components/Sidebar';
+import { TitleBar } from './components/TitleBar';
 import { ResizeHandle, usePersistentFlag, usePersistentNumber } from './layout';
 import { BackendStatusModal } from './components/modals/BackendStatusModal';
 import { ChallengeModal } from './components/modals/ChallengeModal';
@@ -347,7 +348,7 @@ export default function App() {
   const maxStudio = Math.max(380, window.innerWidth - (sidebarOpen ? sidebarWidth : 0) - 420 - 8);
 
   return (
-    <div className="relative h-screen w-screen flex bg-slate-50 dark:bg-[#0a0e0d] text-slate-900 dark:text-slate-100 text-[13.5px] antialiased selection:bg-emerald-500/30">
+    <div className="relative h-screen w-screen flex flex-col bg-slate-50 dark:bg-[#0a0e0d] text-slate-900 dark:text-slate-100 text-[13.5px] antialiased selection:bg-emerald-500/30">
       {/* Drag & Drop Artifact Overlay */}
       {dragActive && (
         <div className="fixed inset-0 z-50 bg-slate-950/90 border-2 border-dashed border-emerald-500 m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
@@ -361,6 +362,15 @@ export default function App() {
         </div>
       )}
 
+      <TitleBar
+        title={`${activeChallenge.name} · ${activeChallenge.category}`}
+        sidebarOpen={sidebarOpen}
+        studioOpen={studioOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleStudio={() => setStudioOpen((v) => !v)}
+      />
+
+      <div className="flex-1 min-h-0 flex">
       {sidebarOpen && (
         <>
           <Sidebar
@@ -375,7 +385,6 @@ export default function App() {
             onOpenBench={() => api.openBench().catch((e) => showToast(String(e)))}
             onOpenBackendStatus={() => setShowBackendModal(true)}
             onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            onClose={() => setSidebarOpen(false)}
           />
           <ResizeHandle label="Resize the sidebar" onDrag={(dx) => setSidebarWidth((w) => w + dx)} />
         </>
@@ -389,10 +398,6 @@ export default function App() {
         resolvingApprovalId={resolvingApprovalId}
         pendingPrompt={pendingPrompt}
         live={live}
-        sidebarOpen={sidebarOpen}
-        studioOpen={studioOpen}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
-        onToggleStudio={() => setStudioOpen((v) => !v)}
         onOpenStudioTab={openStudioTab}
         onSelectModel={setModelId}
         onOpenChallengeModal={(editMode) => setChallengeModalState({ open: true, editMode })}
@@ -446,6 +451,8 @@ export default function App() {
           </div>
         </>
       )}
+
+      </div>
 
       {/* Modals */}
       <ScreenCaptureModal

@@ -30,9 +30,9 @@ export function ScreenCaptureModal({ open, local, onClose, onSendCapture }: Scre
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl max-h-full overflow-y-auto rounded-2xl smoked-glass-heavy border border-slate-200 dark:border-emerald-500/35 p-5 space-y-3 text-xs text-slate-700 dark:text-emerald-100">
+      <div className="w-full max-w-2xl max-h-full overflow-y-auto rounded-2xl smoked-glass-heavy border border-slate-200 dark:border-white/10 p-5 space-y-3 text-xs text-slate-700 dark:text-slate-200">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-emerald-50 flex items-center gap-2">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <Camera className="w-4 h-4" /> Screen capture
           </h3>
           <div className="flex items-center gap-3">
@@ -54,7 +54,7 @@ export function ScreenCaptureModal({ open, local, onClose, onSendCapture }: Scre
               key={w.id}
               type="button"
               onClick={() => api.capture(w.id).then(setImage).catch((e) => setError(String(e)))}
-              className="w-full text-left px-3 py-1.5 rounded-lg border border-slate-200 dark:border-emerald-500/25 hover:border-emerald-500 truncate font-mono"
+              className="w-full text-left px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-emerald-500 truncate font-mono"
             >
               {w.application || 'window'} · {w.title}
             </button>
@@ -66,13 +66,13 @@ export function ScreenCaptureModal({ open, local, onClose, onSendCapture }: Scre
             <img
               src={`data:image/jpeg;base64,${image}`}
               alt="Preview of the captured window"
-              className="w-full rounded-lg border border-emerald-500/30"
+              className="w-full rounded-lg border border-slate-200 dark:border-white/10"
             />
             <textarea
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              className="w-full p-2 rounded-lg bg-slate-50 dark:bg-[#030504] border border-slate-300 dark:border-emerald-500/25"
+              className="w-full p-2 rounded-lg bg-slate-50 dark:bg-[#0a0e0d] border border-slate-300 dark:border-white/10"
             />
             <div className="flex items-center justify-between gap-2">
               <span className={local ? '' : 'text-amber-600 dark:text-amber-300 font-semibold'}>

@@ -9,7 +9,7 @@
   },
   "app": {
     "windows": [
-      { "title": "CTFDeck", "width": 1400, "height": 880, "minWidth": 900, "minHeight": 600 }
+      { "title": "CTFDeck", "width": 1400, "height": 880, "minWidth": 900, "minHeight": 600, "center": true, "decorations": false }
     ],
     "security": {
       "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost"

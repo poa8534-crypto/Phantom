@@ -16,9 +16,9 @@ export function BackendStatusModal({ open, onClose }: { open: boolean; onClose: 
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl smoked-glass-heavy border border-slate-200 dark:border-emerald-500/35 p-5 space-y-3 text-xs text-slate-700 dark:text-emerald-100">
+      <div className="w-full max-w-md rounded-2xl smoked-glass-heavy border border-slate-200 dark:border-white/10 p-5 space-y-3 text-xs text-slate-700 dark:text-slate-200">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-emerald-50">Status</h3>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Status</h3>
           <button type="button" onClick={onClose} aria-label="Close">
             <X className="w-4 h-4" />
           </button>
@@ -35,7 +35,7 @@ export function BackendStatusModal({ open, onClose }: { open: boolean; onClose: 
                 </div>
               ))}
             </div>
-            <div className="space-y-1 border-t border-slate-200 dark:border-emerald-500/20 pt-2">
+            <div className="space-y-1 border-t border-slate-200 dark:border-white/10 pt-2">
               {doctor.kits.map((k) => (
                 <div key={k.category} className="flex justify-between gap-3">
                   <span className="font-mono">{k.category}</span>

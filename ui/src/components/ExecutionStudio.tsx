@@ -60,52 +60,41 @@ export function ExecutionStudio({
   const [webView, setWebView] = useState<'page' | 'requests'>('requests');
   return (
     <aside className="h-full w-full flex flex-col min-h-0 bg-white dark:bg-[#0c110f] border-l border-slate-200 dark:border-white/8">
-      {/* Top Activity Strip + Mode Tabs + Light/Dark Toggle */}
-      <div className="shrink-0 px-5 py-2.5 border-b border-slate-200 dark:border-emerald-500/20 bg-white/80 dark:bg-black/35 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              isBusy || isFetching
-                ? 'bg-amber-500 pulse-dot'
-                : 'bg-emerald-500 pulse-dot'
-            }`}
-          />
-          <span className="font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-300 truncate max-w-[280px]">
-            {isBusy
-              ? 'ACTIVE · Working...'
-              : isFetching
-              ? `FETCHING · ${challenge.targetUrl}`
-              : challenge.targetUrl || challenge.name}
+      {/* Tabs */}
+      <div className="shrink-0 h-[52px] px-3 border-b border-slate-200 dark:border-white/8 flex items-center gap-3">
+        <div className="flex items-center gap-1.5 min-w-0 shrink-0 max-w-[34%]" title={challenge.targetUrl || challenge.name}>
+          <span className={`w-2 h-2 rounded-full shrink-0 ${isBusy || isFetching ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            {isBusy ? 'Working…' : isFetching ? 'Fetching…' : challenge.targetUrl || challenge.name}
           </span>
         </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex flex-wrap items-center p-0.5 rounded-xl bg-slate-100 dark:bg-black/70 border border-slate-200 dark:border-emerald-500/25">
-            {(
-              [
-                ['investigate', 'Investigate'],
-                ['web', 'Web'],
-                ['terminal', 'Runs'],
-                ['shell', 'Terminal'],
-                ['graphs', 'Graphs'],
-                ['flags', `Flags (${challenge.flags.length})`],
-              ] as const
-            ).map(([tab, label]) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => onSwitchTab(tab)}
-                className={`px-2 py-1 rounded-lg text-xs font-medium whitespace-nowrap border ${
-                  activeTab === tab
-                    ? 'bg-white dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
-                    : 'border-transparent text-slate-600 dark:text-emerald-300/70'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
+        <div role="tablist" aria-label="Tools" className="ml-auto h-full flex items-stretch gap-0.5 overflow-x-auto">
+          {(
+            [
+              ['investigate', 'Investigate'],
+              ['web', 'Web'],
+              ['terminal', 'Runs'],
+              ['shell', 'Terminal'],
+              ['graphs', 'Graphs'],
+              ['flags', challenge.flags.length ? `Flags ${challenge.flags.length}` : 'Flags'],
+            ] as const
+          ).map(([tab, label]) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab}
+              onClick={() => onSwitchTab(tab)}
+              className={`relative px-2.5 text-[12.5px] font-medium whitespace-nowrap transition ${
+                activeTab === tab
+                  ? 'text-slate-900 dark:text-slate-100'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              {label}
+              {activeTab === tab && <span className="absolute left-2 right-2 bottom-0 h-0.5 rounded-full bg-emerald-500" />}
+            </button>
+          ))}
         </div>
       </div>
 

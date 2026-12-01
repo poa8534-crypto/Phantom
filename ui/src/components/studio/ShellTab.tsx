@@ -97,7 +97,7 @@ export function ShellTab({ challenge, onToast }: { challenge: Challenge; onToast
     <div className="flex-1 flex flex-col min-h-0 p-4 pb-14 gap-2">
       <div className="flex flex-wrap items-center gap-2">
         {sessions.map((s) => (
-          <span key={s.term} className={`flex items-center rounded-lg border ${active === s.term ? 'border-emerald-500' : 'border-emerald-500/30'}`}>
+          <span key={s.term} className={`flex items-center rounded-lg border ${active === s.term ? 'border-emerald-500' : 'border-slate-200 dark:border-white/10'}`}>
             <button type="button" className="px-2.5 h-7 text-xs font-mono text-emerald-700 dark:text-emerald-300" onClick={() => setActive(s.term)}>
               {s.name}
             </button>
@@ -109,7 +109,7 @@ export function ShellTab({ challenge, onToast }: { challenge: Challenge; onToast
         <button type="button" className={button} onClick={() => open(false)}>+ Terminal</button>
         <button type="button" className={button} onClick={() => open(true)}>+ Isolated</button>
       </div>
-      <div className="flex-1 min-h-0 rounded-xl border border-emerald-500/25 bg-[#030504] p-2">
+      <div className="flex-1 min-h-0 rounded-xl border border-slate-200 dark:border-white/10 bg-[#030504] p-2">
         {active === null ? (
           <div className={`${faint} p-3`}>
             Open a terminal for nc, gdb, pipes and anything interactive. It starts in this challenge's folder. What you

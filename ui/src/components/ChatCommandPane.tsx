@@ -3,8 +3,6 @@ import {
   Camera,
   ChevronDown,
   FileUp,
-  PanelLeftOpen,
-  PanelRight,
   Pencil,
   Square,
 } from 'lucide-react';
@@ -91,10 +89,6 @@ interface ChatCommandPaneProps {
   onReplayWebScan: () => void;
   onConnectionChange: (state: RemoteState) => void;
   live: string;
-  sidebarOpen: boolean;
-  studioOpen: boolean;
-  onToggleSidebar: () => void;
-  onToggleStudio: () => void;
   onOpenStudioTab: (tab: StudioTab) => void;
 }
 
@@ -116,10 +110,6 @@ export function ChatCommandPane({
   onReplayWebScan,
   onConnectionChange,
   live,
-  sidebarOpen,
-  studioOpen,
-  onToggleSidebar,
-  onToggleStudio,
   onOpenStudioTab,
 }: ChatCommandPaneProps) {
   const [prompt, setPrompt] = useState('');
@@ -253,11 +243,6 @@ export function ChatCommandPane({
     <section className="relative flex-1 min-w-[420px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
       {/* Header */}
       <header className="relative z-20 h-[52px] shrink-0 px-3 border-b border-slate-200 dark:border-white/8 flex items-center gap-2">
-        {!sidebarOpen && (
-          <button type="button" onClick={onToggleSidebar} title="Show sidebar" aria-label="Show sidebar" className={iconBtn}>
-            <PanelLeftOpen className="w-4 h-4" />
-          </button>
-        )}
         <div className="min-w-0 flex items-center gap-2">
           <span className="text-[13.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">
             {activeChallenge.name}
@@ -332,16 +317,6 @@ export function ChatCommandPane({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleStudio}
-            title={studioOpen ? 'Hide tools panel' : 'Show tools panel'}
-            aria-label={studioOpen ? 'Hide tools panel' : 'Show tools panel'}
-            aria-pressed={studioOpen}
-            className={`${iconBtn} ${studioOpen ? 'bg-slate-200/70 dark:bg-white/10 text-slate-800 dark:text-slate-100' : ''}`}
-          >
-            <PanelRight className="w-4 h-4" />
-          </button>
         </div>
       </header>
 

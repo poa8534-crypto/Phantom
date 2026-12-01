@@ -45,7 +45,7 @@ export function RequestLab({ challenge, onUpdate, onToast }: { challenge: Challe
   const removed = previous ? lines(previous).filter((l) => !lines(response).includes(l)) : [];
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 pb-16 space-y-3 text-xs text-slate-800 dark:text-emerald-100">
+    <div className="flex-1 overflow-y-auto p-4 pb-16 space-y-3 text-xs text-slate-800 dark:text-slate-200">
       <div className={card}>
         <form
           className="flex gap-2"

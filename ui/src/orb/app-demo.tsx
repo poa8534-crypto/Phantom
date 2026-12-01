@@ -73,3 +73,12 @@ const challenges = [
 const workspace = { activeChallengeId: 'c1', challenges };
 
 createRoot(document.getElementById('root')!).render(<ErrorBoundary label="demo"><App /></ErrorBoundary>);
+
+// ?tab=Runs opens that tab of the tools panel; ?theme=light switches the theme.
+const params = new URLSearchParams(location.search);
+setTimeout(() => {
+  const buttons = [...document.querySelectorAll('button')];
+  const tab = params.get('tab');
+  if (tab) buttons.find((b) => b.getAttribute('role') === 'tab' && b.textContent?.startsWith(tab))?.click();
+  if (params.get('theme') === 'light') buttons.find((b) => b.textContent?.trim() === 'Light')?.click();
+}, 400);

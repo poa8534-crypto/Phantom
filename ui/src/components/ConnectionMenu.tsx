@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { api, type RemoteState } from '../api';
 
 const field =
-  'w-full h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-[#030504] border border-slate-300 dark:border-emerald-500/25 text-xs text-slate-900 dark:text-emerald-50';
+  'w-full h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-[#030504] border border-slate-300 dark:border-white/10 text-xs text-slate-900 dark:text-slate-100';
 const row =
   'w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-emerald-950/60 flex items-center gap-2';
 
@@ -62,7 +62,7 @@ export function ConnectionMenu({ onChanged }: { onChanged: (state: RemoteState) 
       </button>
 
       {open && state && (
-        <div className="absolute right-0 mt-2 w-72 smoked-glass-heavy rounded-xl border border-slate-200 dark:border-emerald-500/30 p-2 z-50 text-xs text-slate-800 dark:text-emerald-100 space-y-1">
+        <div className="absolute right-0 mt-2 w-72 smoked-glass-heavy rounded-xl border border-slate-200 dark:border-white/10 p-2 z-50 text-xs text-slate-800 dark:text-slate-200 space-y-1">
           <button type="button" className={row} onClick={() => run(api.useHost(null))}>
             <Laptop className="w-3.5 h-3.5" /> This computer
             {!state.current && <span className="ml-auto text-emerald-500">in use</span>}
@@ -79,7 +79,7 @@ export function ConnectionMenu({ onChanged }: { onChanged: (state: RemoteState) 
             </div>
           ))}
 
-          <div className="border-t border-slate-200 dark:border-emerald-500/20 pt-2 space-y-1.5">
+          <div className="border-t border-slate-200 dark:border-white/10 pt-2 space-y-1.5">
             <div className="font-semibold">Connect to another machine</div>
             <select value={address} onChange={(e) => setAddress(e.target.value)} className={field} aria-label="Machine">
               <option value="">{peers.length ? 'Choose a machine' : 'No other machine is online'}</option>
@@ -100,7 +100,7 @@ export function ConnectionMenu({ onChanged }: { onChanged: (state: RemoteState) 
             </button>
           </div>
 
-          <div className="border-t border-slate-200 dark:border-emerald-500/20 pt-2 space-y-1.5">
+          <div className="border-t border-slate-200 dark:border-white/10 pt-2 space-y-1.5">
             <label className="flex items-center gap-2 font-semibold">
               <input type="checkbox" checked={state.wanted} disabled={working} onChange={(e) => run(api.setSharing(e.target.checked))} />
               Let my other machines connect here

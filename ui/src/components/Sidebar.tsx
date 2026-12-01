@@ -1,4 +1,4 @@
-import { Camera, Moon, PanelLeftClose, Plus, Sun, Wrench } from 'lucide-react';
+import { Camera, Moon, Plus, Sun, Wrench } from 'lucide-react';
 import type { Challenge, ThemeMode } from '../types';
 
 interface SidebarProps {
@@ -13,7 +13,6 @@ interface SidebarProps {
   onOpenBench: () => void;
   onOpenBackendStatus: () => void;
   onToggleTheme: () => void;
-  onClose: () => void;
 }
 
 /** Challenges on the left, like the session list of a chat app. */
@@ -29,7 +28,6 @@ export function Sidebar({
   onOpenBench,
   onOpenBackendStatus,
   onToggleTheme,
-  onClose,
 }: SidebarProps) {
   const foot =
     'h-8 flex-1 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/8 transition';
@@ -39,25 +37,7 @@ export function Sidebar({
       style={{ width }}
       className="shrink-0 h-full flex flex-col select-none bg-slate-100 dark:bg-[#080b0a] border-r border-slate-200 dark:border-white/8"
     >
-      <div className="h-[52px] shrink-0 px-3.5 flex items-center justify-between">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-600 dark:text-emerald-300 flex items-center justify-center font-mono text-[10.5px] font-bold">
-            CD
-          </div>
-          <span className="text-[13.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">CTFDeck</span>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          title="Hide sidebar"
-          aria-label="Hide sidebar"
-          className="w-7 h-7 rounded-md flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/8 transition"
-        >
-          <PanelLeftClose className="w-4 h-4" />
-        </button>
-      </div>
-
-      <div className="px-3 pb-2">
+      <div className="px-3 pt-3 pb-2">
         <button
           type="button"
           onClick={onOpenNewChallenge}

@@ -36,28 +36,28 @@ export function LiveTerminalTab({
     <div className="flex-1 flex flex-col min-h-0 p-4 pb-14 gap-3 overflow-hidden">
       {/* System & Engine Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
-        <div className="p-3 rounded-xl bg-white dark:bg-black/70 border border-slate-200 dark:border-emerald-500/25">
-          <div className="text-[10.5px] font-mono text-slate-500 dark:text-emerald-400/70 uppercase">
+        <div className="p-3 rounded-xl bg-white dark:bg-[#0f1513] border border-slate-200 dark:border-white/10">
+          <div className="text-[10.5px] font-mono text-slate-500 dark:text-slate-500 uppercase">
             Recent Runs
           </div>
           <div className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-300 mt-0.5 truncate tabular-nums">
             {challenge.executionHistory.length} recorded
           </div>
         </div>
-        <div className="p-3 rounded-xl bg-white dark:bg-black/70 border border-slate-200 dark:border-emerald-500/25">
-          <div className="text-[10.5px] font-mono text-slate-500 dark:text-emerald-400/70 uppercase">
+        <div className="p-3 rounded-xl bg-white dark:bg-[#0f1513] border border-slate-200 dark:border-white/10">
+          <div className="text-[10.5px] font-mono text-slate-500 dark:text-slate-500 uppercase">
             Model
           </div>
           <div className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5 truncate">
             {MODELS.find((m) => m.id === modelId)?.name}
           </div>
         </div>
-        <div className="p-3 rounded-xl bg-white dark:bg-black/70 border border-slate-200 dark:border-emerald-500/25 flex items-center justify-between gap-2">
+        <div className="p-3 rounded-xl bg-white dark:bg-[#0f1513] border border-slate-200 dark:border-white/10 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[10.5px] font-mono text-slate-500 dark:text-emerald-400/70 uppercase">
+            <div className="text-[10.5px] font-mono text-slate-500 dark:text-slate-500 uppercase">
               Approval Safety
             </div>
-            <div className="text-xs font-mono font-semibold text-slate-800 dark:text-emerald-200 mt-0.5 flex items-center gap-1 truncate">
+            <div className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-300 mt-0.5 flex items-center gap-1 truncate">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>You approve each</span>
             </div>
@@ -76,8 +76,8 @@ export function LiveTerminalTab({
       </div>
 
       {/* Streaming Terminal Output Card */}
-      <div className="flex-1 min-h-0 rounded-2xl bg-slate-900 dark:bg-black/85 border border-slate-700 dark:border-emerald-500/25 flex flex-col overflow-hidden">
-        <div className="h-9 px-4 bg-slate-800 dark:bg-emerald-950/40 border-b border-slate-700 dark:border-emerald-500/20 flex items-center justify-between shrink-0">
+      <div className="flex-1 min-h-0 rounded-2xl bg-slate-900 dark:bg-[#0f1513] border border-slate-700 dark:border-white/10 flex flex-col overflow-hidden">
+        <div className="h-9 px-4 bg-slate-800 dark:bg-white/5 border-b border-slate-700 dark:border-white/10 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <TerminalIcon className="w-3.5 h-3.5 text-emerald-400" />
             <span className="font-mono text-xs font-semibold text-emerald-50">
@@ -130,7 +130,7 @@ export function LiveTerminalTab({
               if (!ok) setLine((now) => now || command);
             });
           }}
-          className="shrink-0 flex items-center gap-2 px-3 py-2 border-t border-slate-700 dark:border-emerald-500/20"
+          className="shrink-0 flex items-center gap-2 px-3 py-2 border-t border-slate-700 dark:border-white/10"
         >
           <span className="font-mono text-xs text-emerald-400">$</span>
           <input

@@ -69,7 +69,7 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
   const tried = challenge.experiments.filter((e) => e.status !== 'pending').reverse();
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 pb-16 space-y-3 text-xs text-slate-800 dark:text-emerald-100">
+    <div className="flex-1 overflow-y-auto p-4 pb-16 space-y-3 text-xs text-slate-800 dark:text-slate-200">
       <div className={card}>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={primary} disabled={busy} onClick={investigate}>
@@ -114,7 +114,7 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
           </details>
         )}
         {showAgents && routing && (
-          <div className="border-t border-emerald-500/20 pt-2 space-y-1.5">
+          <div className="border-t border-slate-200 dark:border-white/10 pt-2 space-y-1.5">
             {ROLES.map(([role, does]) => (
               <div key={role} className="flex items-center gap-2">
                 <span className="w-20 font-mono">{role}</span>
