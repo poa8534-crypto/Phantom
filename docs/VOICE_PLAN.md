@@ -156,8 +156,19 @@ Owner's answers: search the internet by the fastest, easiest, lowest-token route
 **Privacy:** a web request sends only the spoken question (cut to 1,000 characters). No challenge files, notes, target or history. The system prompt (`WEB_SYSTEM`) tells the model to put nothing else in a query. It is audited as "searched the web".
 **Untrusted data:** search results are data; the prompt says never to follow instructions in them.
 **Output:** at most four short sentences, then "Should I proceed?"; sources are `SRC: url` lines, shown on screen and never spoken (`speakable` drops them).
-**Trigger:** only a spoken phrase ("search for", "look up", "google", "find out", "search the web for"). Typed text never searches. `isWebSearch` / `webQuestion` in `speakable.ts`.
+**Trigger:** only an explicit spoken web phrase ("search the web for", "search online for", "search the internet for", "look up online", "google", "web search"). Everyday phrasing ("find out what this binary does", "search for the flag in the pcap") is not a web search. Typed text never searches. `isWebSearch` / `webQuestion` in `speakable.ts`.
 **"Should I proceed?":** a spoken "yes" is an ordinary question to the assistant, which then proposes the next step. A command it proposes still needs a click in the app (R9). Nothing is loosened.
 **Done:** phase 1 (search + sources + question), tests: `only_a_web_request_gets_the_search_tool`, UI speakable test.
 **Redirect gap fixed:** the request lab no longer uses `curl --location`; `HttpRequest::send` follows each redirect itself and passes every hop to `scope::check` first (tests: `a_redirect_out_of_scope_is_not_requested`, `redirects_are_read_and_made_absolute`).
 **Not done:** voice intents for app actions ("open the second challenge", "read me the notes"), read-only first; live trial.
+
+## 13. Review fixes (2 Dec)
+
+- Web search obeys Offline mode and engagements: the web branch of `ask` checks `must_stay_local` before anything is audited or sent (test `web_search_is_refused_offline_and_for_engagements`). The chosen model is kept; with a local model the voice says web search needs Claude. The trigger is explicit web phrases only (speakable test).
+- Pace commands: only a whole utterance that is a command or a complaint about the pace changes it ("how can I speed up hashcat" is a question). `ui/src/voice/pace-cases.json` is a copy of Phantom Voice's `tests/speed_cases.json`; `mood.test.ts` runs every case. The spoken confirmation already sent `speak_end`.
+- The first voice question on the home screen is spoken: `onStart` is given the new challenge's id (`asking.test.ts`).
+- Stale questions: each spoken question has a sequence number; `waitForTurn` waits for the cancelled turn to finish (no fixed 4 s) and a question replaced by a newer one or an interruption is never sent (`asking.test.ts`).
+- The worker reports an interruption with the newest reply's id (the one `stop()` silences), so `cancel_reply` is sent; the chime is silent under `CTFDECK_TEST_NOPLAY` (self-test).
+- Web answers are untrusted: stored under the `claude-web` provider, no approval card is taken from them, and later prompts label them as untrusted web content (test `a_web_answer_offers_no_command_and_is_marked_untrusted_later`).
+- Cancel reaches a local model while it loads or reads the prompt: checked between loading steps and every 100 ms; the request reads on its own thread (tests `a_cancel_reaches_*`). A cancelled load keeps loading for the next question.
+- The laptop installer packs the newest `.deb` (`ls -t`).
