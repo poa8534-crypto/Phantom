@@ -1,4 +1,4 @@
-// VoiceOrb — the CTFDeck assistant's face. A dotted shell that gathers
+// VoiceOrb — the Phantom assistant's face. A dotted shell that gathers
 // inward while it listens, circulates while it thinks and radiates
 // outward while it speaks, blending between behaviours instead of cutting.
 //

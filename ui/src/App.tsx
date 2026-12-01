@@ -425,7 +425,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     return (
       <div className="h-screen w-screen bg-[#030504] text-emerald-300 font-mono text-xs flex items-center justify-center">
         <div className="space-y-3 text-center">
-          <div>{failure || 'Opening CTFDeck...'}</div>
+          <div>{failure || 'Opening Phantom...'}</div>
           {failure && host && (
             <button
               type="button"
@@ -493,7 +493,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       )}
 
       <TitleBar
-        title={home ? 'CTFDeck' : `${activeChallenge.name} · ${activeChallenge.category}`}
+        title={home ? 'Phantom' : `${activeChallenge.name} · ${activeChallenge.category}`}
         sidebarOpen={sidebarOpen}
         studioOpen={studioOpen && !home}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}

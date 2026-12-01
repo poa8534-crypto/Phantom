@@ -560,7 +560,7 @@ export function ChatCommandPane({
                 ) : (
                   <>
                     <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                      <span className="font-semibold text-slate-700 dark:text-slate-300">CTFDeck Agent</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">Phantom Agent</span>
                       <span className="font-mono">{msg.timestamp}</span>
                       {msg.modelLabel && <span className="font-mono text-emerald-700 dark:text-emerald-400/80">{msg.modelLabel}</span>}
                     </div>
