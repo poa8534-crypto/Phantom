@@ -159,4 +159,5 @@ Owner's answers: search the internet by the fastest, easiest, lowest-token route
 **Trigger:** only a spoken phrase ("search for", "look up", "google", "find out", "search the web for"). Typed text never searches. `isWebSearch` / `webQuestion` in `speakable.ts`.
 **"Should I proceed?":** a spoken "yes" is an ordinary question to the assistant, which then proposes the next step. A command it proposes still needs a click in the app (R9). Nothing is loosened.
 **Done:** phase 1 (search + sources + question), tests: `only_a_web_request_gets_the_search_tool`, UI speakable test.
-**Not done:** the redirect gap in `crates/bridge/src/web.rs` (follow redirects in Rust, `scope::check` every hop); voice intents for app actions ("open the second challenge", "read me the notes"), read-only first; live trial.
+**Redirect gap fixed:** the request lab no longer uses `curl --location`; `HttpRequest::send` follows each redirect itself and passes every hop to `scope::check` first (tests: `a_redirect_out_of_scope_is_not_requested`, `redirects_are_read_and_made_absolute`).
+**Not done:** voice intents for app actions ("open the second challenge", "read me the notes"), read-only first; live trial.

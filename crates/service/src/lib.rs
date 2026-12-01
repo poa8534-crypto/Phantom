@@ -381,7 +381,14 @@ impl Service {
             let c = bridge::challenge(&deck, id)?;
             deck_core::scope::check(&c, &[&request.url], &deck_core::deck::today())?;
         }
-        let (page, log) = request.send()?;
+        // Every redirect is checked against the scope before it is requested.
+        let allowed = |url: &str| -> Result<()> {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            deck_core::scope::check(&c, &[url], &deck_core::deck::today())?;
+            Ok(())
+        };
+        let (page, log) = request.send(&allowed)?;
         bridge::record_fetch(&lock(&self.deck), id, &page, &log)?;
         Ok(json!({"challenge": self.view(id)?, "page": page, "log": log}))
     }

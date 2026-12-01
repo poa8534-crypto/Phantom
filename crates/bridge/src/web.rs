@@ -122,6 +122,44 @@ pub fn fetch(url: &str) -> Result<(Value, Value)> {
     Ok(read_response(url, &out.stdout, latency))
 }
 
+/// The status and `Location` of a redirect in a raw response with headers, if it is one.
+fn redirect(raw: &[u8]) -> Option<(u16, String)> {
+    let text = String::from_utf8_lossy(raw).replace("\r\n", "\n");
+    let mut head = text.as_str();
+    // Skip interim responses such as `100 Continue`.
+    while let Some((h, rest)) = head.split_once("\n\n") {
+        head = h;
+        if rest.starts_with("HTTP/") { head = rest; } else { break; }
+    }
+    let status: u16 = head.lines().next()?.split_whitespace().nth(1)?.parse().ok()?;
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    head.lines()
+        .find_map(|l| l.split_once(':').filter(|(n, _)| n.eq_ignore_ascii_case("location")))
+        .map(|(_, v)| (status, v.trim().to_string()))
+}
+
+/// A redirect's address made absolute against the one it came from.
+fn resolve(base: &str, location: &str) -> String {
+    if location.contains("://") {
+        return location.to_string();
+    }
+    let (scheme, rest) = base.split_once("://").unwrap_or(("http", base));
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, path) = rest.split_at(host_end);
+    if let Some(net) = location.strip_prefix("//") {
+        return format!("{scheme}://{net}");
+    }
+    if location.starts_with('/') {
+        return format!("{scheme}://{host}{location}");
+    }
+    let dir = path.split(['?', '#']).next().unwrap_or("");
+    let dir = &dir[..dir.rfind('/').map_or(0, |i| i + 1)];
+    let dir = if dir.is_empty() { "/" } else { dir };
+    format!("{scheme}://{host}{dir}{location}")
+}
+
 fn read_response(url: &str, raw: &[u8], latency: u64) -> (Value, Value) {
     let text = deck_core::runner::clean(&String::from_utf8_lossy(raw));
     // Skip interim responses such as `100 Continue` or a proxy's `200`.
@@ -177,29 +215,37 @@ impl HttpRequest {
         Ok(())
     }
 
-    /// Arguments for curl. The body is passed on standard input.
+    /// Arguments for curl, for a command line to paste elsewhere (it follows redirects itself).
     fn curl_args(&self) -> Vec<String> {
+        let mut args = self.curl_args_once(&self.url, &self.method, !self.body.is_empty());
+        if self.follow {
+            let at = args.len() - 2; // before `--url <url>`
+            args.splice(at..at, ["--location", "--max-redirs", "5", "--proto-redir", "=http,https"].map(String::from));
+        }
+        args
+    }
+
+    /// Arguments for one request, never following a redirect: this program does that, checking every hop.
+    /// The body is passed on standard input.
+    fn curl_args_once(&self, url: &str, method: &str, with_body: bool) -> Vec<String> {
         let mut args: Vec<String> = ["-sS", "-i", "--globoff", "--proto", "=http,https", "--max-time", "30", "--max-filesize", "4000000"]
             .map(String::from)
             .to_vec();
-        if self.method == "HEAD" {
+        if method == "HEAD" {
             args.push("--head".into());
         } else {
-            args.extend(["-X".into(), self.method.clone()]);
+            args.extend(["-X".into(), method.to_string()]);
         }
         for line in self.headers.lines().filter(|l| !l.trim().is_empty()) {
             args.extend(["-H".into(), line.trim_end().into()]);
         }
-        if !self.body.is_empty() {
+        if with_body {
             args.extend(["--data-binary".into(), "@-".into()]);
-        }
-        if self.follow {
-            args.extend(["--location", "--max-redirs", "5", "--proto-redir", "=http,https"].map(String::from));
         }
         if self.insecure {
             args.push("--insecure".into());
         }
-        args.extend(["--url".into(), self.url.clone()]);
+        args.extend(["--url".into(), url.to_string()]);
         args
     }
 
@@ -213,25 +259,49 @@ impl HttpRequest {
         shell_words::join(std::iter::once("curl".to_string()).chain(args))
     }
 
-    pub fn send(&self) -> Result<(Value, Value)> {
+    /// Send it. With `follow`, each redirect is read here and its address passed to `allowed` before it is
+    /// requested, so an in-scope address cannot lead the request to one that is not.
+    pub fn send(&self, allowed: &dyn Fn(&str) -> Result<()>) -> Result<(Value, Value)> {
         self.check()?;
         let started = Instant::now();
-        let mut child = Command::new("curl")
-            .args(self.curl_args())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let mut input = child.stdin.take().expect("piped");
-        let body = self.body.clone();
-        let writer = std::thread::spawn(move || std::io::Write::write_all(&mut input, body.as_bytes()));
-        let out = child.wait_with_output()?;
-        let _ = writer.join();
+        let (mut url, mut method, mut body) = (self.url.clone(), self.method.clone(), self.body.clone());
+        let mut hops = 0;
+        let out = loop {
+            let mut child = Command::new("curl")
+                .args(self.curl_args_once(&url, &method, !body.is_empty()))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let mut input = child.stdin.take().expect("piped");
+            let sent = body.clone();
+            let writer = std::thread::spawn(move || std::io::Write::write_all(&mut input, sent.as_bytes()));
+            let out = child.wait_with_output()?;
+            let _ = writer.join();
+            if !out.status.success() {
+                return Err(deck_core::runner::clean(String::from_utf8_lossy(&out.stderr).trim()).into());
+            }
+            let Some((status, location)) = self.follow.then(|| redirect(&out.stdout)).flatten() else { break out };
+            hops += 1;
+            if hops > 5 {
+                return Err("more than 5 redirects".into());
+            }
+            let next = resolve(&url, &location);
+            if !(next.starts_with("http://") || next.starts_with("https://")) {
+                return Err(format!("the redirect leads somewhere that is not http or https: {next}").into());
+            }
+            allowed(&next).map_err(|e| format!("a redirect to {next} was not followed: {e}"))?;
+            // As curl does: 303, and 301 or 302 after a POST, turn into a GET without the body.
+            if status == 303 || (matches!(status, 301 | 302) && method == "POST") {
+                if method != "HEAD" {
+                    method = "GET".into();
+                }
+                body.clear();
+            }
+            url = next;
+        };
         let latency = started.elapsed().as_millis() as u64;
-        if !out.status.success() {
-            return Err(deck_core::runner::clean(String::from_utf8_lossy(&out.stderr).trim()).into());
-        }
-        let mut result = read_response(&self.url, &out.stdout, latency);
+        let mut result = read_response(&url, &out.stdout, latency);
         result.1["method"] = json!(self.method);
         result.1["request"] = json!({"headers": self.headers, "body": self.body,
             "follow": self.follow, "insecure": self.insecure});
@@ -274,6 +344,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn redirects_are_read_and_made_absolute() {
+        assert_eq!(redirect(b"HTTP/1.1 302 Found\r\nLocation: /b\r\n\r\n"), Some((302, "/b".into())));
+        assert_eq!(redirect(b"HTTP/1.1 200 OK\r\nLocation: /b\r\n\r\n"), None);
+        assert_eq!(resolve("http://a.test/x/y?q=1", "/b"), "http://a.test/b");
+        assert_eq!(resolve("http://a.test/x/y", "z"), "http://a.test/x/z");
+        assert_eq!(resolve("https://a.test", "//evil.test/p"), "https://evil.test/p");
+        assert_eq!(resolve("http://a.test/", "http://127.0.0.1:1/"), "http://127.0.0.1:1/");
+    }
+
+    #[test]
+    fn a_redirect_out_of_scope_is_not_requested() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        std::thread::spawn(move || {
+            for mut c in server.incoming().flatten() {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let _ = c.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let request = HttpRequest { method: "GET".into(), url: format!("http://127.0.0.1:{port}/"), follow: true, ..Default::default() };
+        let seen = std::cell::RefCell::new(vec![]);
+        let err = request
+            .send(&|u| { seen.borrow_mut().push(u.to_string()); Err("out of scope".into()) })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("169.254.169.254") && err.contains("not followed"), "{err}");
+        assert_eq!(*seen.borrow(), ["http://169.254.169.254/latest"]);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "only the first address was requested");
+        // Without `follow`, the redirect is simply the answer.
+        let plain = HttpRequest { follow: false, ..request };
+        assert_eq!(plain.send(&|_| Err("no".into())).unwrap().0["statusCode"], 302);
+    }
+
+    #[test]
     fn reads_a_page() {
         let html = "<html><TITLE>Hi é</title><!-- flag{in_comment} --><a href='/admin'>x</a>\
                     <form action=/login method=post><input name=\"user\"></form>";
@@ -289,6 +398,6 @@ mod tests {
             ("POST", "http://h.test:81/a?x=1", "Cookie: s=1", "u=a&p=b"));
         assert!(r.as_curl().contains("--data-raw 'u=a&p=b'"));
         let bad = HttpRequest { method: "GET".into(), url: "http://x/".into(), headers: "@/etc/passwd".into(), ..Default::default() };
-        assert!(bad.send().is_err());
+        assert!(bad.send(&|_| Ok(())).is_err());
     }
 }
