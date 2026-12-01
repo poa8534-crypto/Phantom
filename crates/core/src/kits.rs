@@ -90,6 +90,20 @@ pub const GUIDES: &[(&str, &str, &str)] = &[
     ("whois", "Shows who registered a domain.", "whois DOMAIN"),
 ];
 
+/// The longer guide for one tool, from `docs/tools/<tool>.md` in the project.
+/// Only names listed in `GUIDES` are read, so a model cannot name another file.
+pub fn guide(project: &std::path::Path, name: &str) -> Option<String> {
+    use std::io::Read;
+    let (tool, ..) = GUIDES.iter().find(|(tool, ..)| *tool == name)?;
+    let file = std::fs::File::open(project.join(format!("docs/tools/{tool}.md"))).ok()?;
+    let mut text = String::new();
+    file.take(MAX_GUIDE).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// Guides are meant to stay near 2 KB.
+const MAX_GUIDE: u64 = 4 * 1024;
+
 /// Full path of an executable on `PATH`.
 pub fn which(program: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -125,5 +139,23 @@ fn look_for(need: &Need) -> bool {
             .output()
             .is_ok_and(|o| o.status.success()),
         None => which(need.name).is_some(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_tool_has_a_guide_and_nothing_else_is_read() {
+        let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (tool, ..) in GUIDES {
+            let size = std::fs::metadata(project.join(format!("docs/tools/{tool}.md"))).map(|m| m.len());
+            assert!(size.is_ok_and(|n| n > 0 && n <= MAX_GUIDE), "guide for {tool}");
+            assert!(guide(&project, tool).is_some_and(|g| g.starts_with('#')), "{tool}");
+        }
+        for name in ["README", "../HANDOFF", "no-such-tool", ""] {
+            assert_eq!(guide(&project, name), None, "{name}");
+        }
     }
 }

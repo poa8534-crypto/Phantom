@@ -41,10 +41,11 @@ impl Role {
     }
 
     fn default_model(self) -> Provider {
-        // The planner benefits most from a strong model; the rest stay local.
+        // The planner benefits most from a strong model; the rest stay local,
+        // on Inkling first (see `Service::agent`'s fallback to Qwen).
         match self {
             Role::Planner => Provider::Claude,
-            _ => Provider::Qwen,
+            _ => Provider::Inkling,
         }
     }
 }
@@ -267,6 +268,7 @@ fn schema(role: Role) -> Option<Value> {
         Role::Operator => Some(object(json!({
             "steps": list(object(json!({"purpose": string, "expect": string, "command": string,
                 "script": string, "hypothesis": number})), 3),
+            "guide": string,
         }))),
         Role::Writer => None,
     }
@@ -299,6 +301,17 @@ fn task(role: Role, c: &Challenge) -> String {
                  For a Python script put the whole program in `script` and leave `command` empty. \
                  `purpose` says why, `expect` says what result would support or reject the hypothesis. \
                  Never repeat something already tried. No destructive or denial-of-service actions.\n\
+                 As soon as a hypothesis, finding or output shows how something is encoded (XOR, base64, hex, \
+                 rotation, a key byte, reversed or compressed data), the next step is a short Python script that \
+                 undoes it and prints the result, not more disassembly or `strings`. Use only the standard library \
+                 and open the challenge file by its name. If you do not know which bytes are encoded, the script \
+                 tries every run of bytes in the file (and every one-byte key for XOR) and prints only results \
+                 that match the flag format.\n\
+                 A command or script may be stopped after 2 minutes. Keep searches small: for a flag, try keys \
+                 only where its first bytes could start, not every slice of the file. Print each result as soon \
+                 as it is found, with flush=True.\n\
+                 If you need exact usage or help reading the output of one tool below, put its name in `guide` \
+                 (otherwise leave it empty); that tool's guide is added to your next turn.\n\
                  Installed tools:\n{tools}"
             )
         }
@@ -309,6 +322,10 @@ fn task(role: Role, c: &Challenge) -> String {
     }
 }
 
+fn guide_key(c: &Challenge) -> String {
+    format!("guide.{}", c.id)
+}
+
 pub fn request(deck: &Deck, c: &Challenge, role: Role, provider: Provider) -> Result<Request> {
     let system = match role {
         Role::Writer => format!(
@@ -317,7 +334,19 @@ pub fn request(deck: &Deck, c: &Challenge, role: Role, provider: Provider) -> Re
         ),
         _ => format!("{COMMON}\n{}", task(role, c)),
     };
-    let mut prompt = state_text(deck, c, provider.context_budget().min(60_000))?;
+    // The guide the operator asked for last time. It comes out of the same budget.
+    let guide = match role {
+        Role::Operator => deck
+            .store
+            .setting(&guide_key(c))?
+            .and_then(|name| kits::guide(&deck.paths.project, &name))
+            .map(|text| format!("\n## Guide you asked for\n{text}\n")),
+        _ => None,
+    }
+    .unwrap_or_default();
+    // `shorten` adds a short note where it cuts, so leave room for that too.
+    let mut prompt = state_text(deck, c, provider.context_budget().min(60_000) - guide.len() - 64)?;
+    prompt += &guide;
     if role != Role::Writer
         && let Some(schema) = schema(role)
     {
@@ -347,6 +376,8 @@ pub struct Applied {
     pub refused: Vec<String>,
     /// Ids of newly proposed experiments.
     pub experiments: Vec<i64>,
+    /// The tool whose guide the operator asked to see next.
+    pub guide: Option<String>,
 }
 
 fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -428,6 +459,11 @@ pub fn apply(deck: &Deck, c: &Challenge, role: Role, reply: &str) -> Result<Appl
                     Err(why) => done.refused.push(why),
                 }
             }
+            // Replaced by every reply, so a guide is added to one turn only.
+            let name = string(&v, "guide");
+            done.guide = (kits::which(name).is_some() && kits::guide(&deck.paths.project, name).is_some())
+                .then(|| name.to_string());
+            store.set_setting(&guide_key(c), done.guide.as_deref().unwrap_or(""))?;
         }
         Role::Writer => return Err("a writeup is not applied to the state".into()),
     }
@@ -661,6 +697,35 @@ mod tests {
         let p = deck.store.proposals(c.id).unwrap();
         assert_eq!((p[1].program.as_str(), p[1].script.as_str()), ("python3", "print(1)"));
         assert!(read_only("file", &["x".into()]) && !read_only("binwalk", &["-e".into()]) && !read_only("curl", &[]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_the_named_guide_reaches_the_next_prompt() {
+        let (root, mut deck, mut c, _) = setup("d");
+        c.mode = "guided".into();
+        deck.paths.project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let prompt = |deck: &Deck, role| request(deck, &c, role, Provider::Qwen).unwrap().prompt;
+        let ask = |name: &str| format!(r#"{{"steps":[],"guide":"{name}"}}"#);
+        assert!(!prompt(&deck, Role::Operator).contains("## Guide you asked for"));
+        assert_eq!(apply(&deck, &c, Role::Operator, &ask("file")).unwrap().guide.as_deref(), Some("file"));
+        let with = prompt(&deck, Role::Operator);
+        assert!(with.contains("## Guide you asked for\n# file\n") && !with.contains("# strings\n"));
+        assert!(!prompt(&deck, Role::Analyst).contains("## Guide you asked for"));
+        // A very long record still leaves the whole guide inside Qwen's budget.
+        for i in 0..200 {
+            deck.store.add_finding(c.id, &format!("{i} {}", "long ".repeat(60)), "statement", &"q".repeat(120)).unwrap();
+            deck.store.add_hypothesis(c.id, &format!("{i} {}", "long ".repeat(60))).unwrap();
+        }
+        let full = prompt(&deck, Role::Operator);
+        let state = full.split("\n## Reply with JSON").next().unwrap();
+        let guide = kits::guide(&deck.paths.project, "file").unwrap();
+        assert!(state.len() <= Provider::Qwen.context_budget(), "{}", state.len());
+        assert!(state.ends_with(&format!("{guide}\n")));
+        for name in ["../../HANDOFF", ""] {
+            assert_eq!(apply(&deck, &c, Role::Operator, &ask(name)).unwrap().guide, None);
+        }
+        assert!(!prompt(&deck, Role::Operator).contains("## Guide you asked for"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
