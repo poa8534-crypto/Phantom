@@ -19,6 +19,8 @@ export type VoiceEvent =
   | { event: 'speech_start'; id: number }
   | { event: 'speech_level'; level: number }
   | { event: 'speech_end'; id: number; interrupted: boolean }
+  /** You cut in while it was speaking: what had actually been said of that reply. */
+  | { event: 'interrupted'; id: number; spoken_text: string }
   | { event: 'error'; message: string }
   | { event: 'mic_lost' }
   | { event: 'exited' };
@@ -34,6 +36,7 @@ export type VoiceCommand =
   | { cmd: 'finish'; turn: number }
   | { cmd: 'discard' }
   | { cmd: 'speak'; id: number; text: string }
+  | { cmd: 'speak_end'; id: number }
   | { cmd: 'stop_speaking' }
   | { cmd: 'barge_in'; on: boolean }
   | { cmd: 'quit' };

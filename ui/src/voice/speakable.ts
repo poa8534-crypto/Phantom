@@ -20,7 +20,8 @@ const ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b/g;
 const BARE_WORD = /^[A-Za-z][A-Za-z0-9_-]{1,20}$/;
 
 /** Turn a reply written for the screen into text that is fine to speak. */
-export function speakable(reply: string): string {
+export function speakable(reply: string, opts: { pointers?: boolean } = {}): string {
+  const pointers = opts.pointers ?? true;
   let hasCommand = false;
   let hasCode = false;
 
@@ -58,8 +59,10 @@ export function speakable(reply: string): string {
     const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '));
     text = (end > SPEAK_LIMIT / 2 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '')) + ' The rest is on screen.';
   }
-  if (hasCommand) text = `${text} I suggest a command. It is on screen for you to approve.`.trim();
-  else if (hasCode) text = `${text} There is more on screen.`.trim();
+  if (pointers) {
+    if (hasCommand) text = `${text} I suggest a command. It is on screen for you to approve.`.trim();
+    else if (hasCode) text = `${text} There is more on screen.`.trim();
+  }
   return text;
 }
 

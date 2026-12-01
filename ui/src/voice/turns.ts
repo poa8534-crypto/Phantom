@@ -82,7 +82,9 @@ export type TurnEvent =
   | { type: 'task-start' }
   | { type: 'task-end'; at: number }
   | { type: 'tts-start'; at: number }
-  | { type: 'tts-end'; at: number };
+  | { type: 'tts-end'; at: number }
+  /** The worker stopped the assistant because you started talking over it. */
+  | { type: 'interrupted'; at: number };
 
 /** What the audio side must do as a result of an event. */
 export type TurnAction =
@@ -123,14 +125,9 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
     case 'vad': {
       if (ev.speaking) {
         if (s.phase === 'speaking') {
-          // You may interrupt, but only after speaking for a moment: a click is not an interruption.
-          const since = s.interruptingSince ?? ev.at;
-          if (ev.at - since >= cfg.bargeInMs) {
-            actions.push({ type: 'stop-speaking' });
-            s = { ...s, phase: 'hearing', speechStartedAt: since, lastSpeechAt: ev.at, interruptingSince: undefined, transcript: '', metrics: {} };
-          } else {
-            s = { ...s, interruptingSince: since };
-          }
+          // Interrupting is decided by the worker, next to the audio: it dips its voice at once and stops after a
+          // moment of clear speech, then reports `interrupted`. A cough never gets that far, so nothing to do here.
+          s = { ...s };
         } else if (s.phase === 'idle' || s.phase === 'working' || s.phase === 'endpointing') {
           s = { ...s, phase: 'hearing', speechStartedAt: s.speechStartedAt ?? ev.at, lastSpeechAt: ev.at };
         } else if (s.phase === 'hearing') {
@@ -156,11 +153,6 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
         } else if (s.idleSince !== undefined) {
           s = { ...s, idleSince: undefined };
         }
-      }
-      // The voice detector only reports changes, so a sustained interruption is noticed here, by the clock.
-      if (s.phase === 'speaking' && s.interruptingSince !== undefined && ev.at - s.interruptingSince >= cfg.bargeInMs) {
-        actions.push({ type: 'stop-speaking' });
-        s = { ...s, phase: 'hearing', speechStartedAt: s.interruptingSince, lastSpeechAt: ev.at, interruptingSince: undefined, transcript: '', metrics: {} };
       }
       // Never stay deaf: a transcript or an answer that does not come ends the wait.
       if ((s.phase === 'transcribing' || s.phase === 'thinking') && s.waitingSince !== undefined && ev.at - s.waitingSince >= cfg.maxWaitMs) {
@@ -229,6 +221,12 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
       s = { ...s, phase: 'speaking', metrics: m, interruptingSince: undefined, questionPending: false, waitingSince: undefined };
       break;
     }
+    case 'interrupted':
+      // You cut in: it has stopped, and you are speaking. Straight to listening, no waiting for it to finish.
+      if (s.phase === 'speaking' || s.phase === 'thinking') {
+        s = { ...s, phase: 'hearing', speechStartedAt: ev.at, lastSpeechAt: ev.at, interruptingSince: undefined, questionPending: false, waitingSince: undefined, transcript: '', metrics: {} };
+      }
+      break;
     case 'tts-end':
       if (s.phase === 'speaking') s = { ...settle(s), interruptingSince: undefined };
       break;

@@ -2,6 +2,8 @@
 // logic, the "speak only prose" filter and the app.
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { speakable, sentences } from './speakable';
+import { ReplyStream } from './stream';
+import { api } from '../api';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
 import { voiceApi, type VoiceCommand, type VoiceEvent } from './client';
 import type { ChatMessage } from '../types';
@@ -16,6 +18,8 @@ interface Options {
   messages: ChatMessage[];
   /** True while a tool or an agent is running. */
   working: boolean;
+  /** Cancel the reply being written (only ever asked while no tool or agent is running). */
+  onCancelReply: () => void;
   /** Shared loudness for the orb: the microphone while you talk, the voice while it talks. */
   level: MutableRefObject<number>;
 }
@@ -37,14 +41,14 @@ interface Waiting {
   lastId: string;
 }
 
-export function useVoice({ onAsk, onNotice, challengeId, messages, working, level }: Options) {
+export function useVoice({ onAsk, onNotice, challengeId, messages, working, level, onCancelReply }: Options) {
   const [turn, setTurn] = useState<TurnState>(initialTurn);
   const [heard, setHeard] = useState('');
   const [bargeIn, setBargeInState] = useState(() => {
     try {
-      return localStorage.getItem('ctfdeck.bargeIn') === '1';
+      return localStorage.getItem('ctfdeck.bargeIn') !== '0'; // on unless the owner turned it off
     } catch {
-      return false;
+      return true;
     }
   });
   const [lastMetrics, setLastMetrics] = useState<TurnMetrics | null>(null);
@@ -70,6 +74,14 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   const state = useRef(turn);
   const waiting = useRef<Waiting | null>(null);
   const speechId = useRef(0);
+  // The reply being spoken as it is written, and what the owner heard of the last one that was cut off.
+  const stream = useRef<ReplyStream | null>(null);
+  const streamId = useRef(0);
+  const cutNote = useRef('');
+  const cancelReply = useRef(onCancelReply);
+  cancelReply.current = onCancelReply;
+  const workingNow = useRef(working);
+  workingNow.current = working;
   const turnId = useRef(0); // numbers each 'finish', so a late transcript cannot feed the next turn
   const ask = useRef(onAsk);
   const notice = useRef(onNotice);
@@ -131,9 +143,17 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           setHeard(a.text);
           const { challengeId: id, messages: now } = here.current;
           waiting.current = { challengeId: id, lastId: now[now.length - 1]?.id ?? '' };
-          ask.current(a.text).then((ok) => {
+          // Speak the answer as it is written, one reply per id.
+          stream.current = new ReplyStream();
+          streamId.current = ++speechId.current;
+          // If the last answer was cut off, the assistant is told what was actually heard of it.
+          const note = cutNote.current;
+          cutNote.current = '';
+          const prompt = note ? `[You were interrupted while saying: \u201c${note}\u201d]\n${a.text}` : a.text;
+          ask.current(prompt).then((ok) => {
             if (!ok) {
               waiting.current = null;
+              stream.current = null;
               dispatchRef.current({ type: 'no-speech' });
               notice.current('The question could not be sent. Try again in a moment.');
             }
@@ -194,6 +214,15 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         case 'speech_start':
           d({ type: 'tts-start', at });
           break;
+        case 'interrupted':
+          // You cut in. The worker has already stopped talking and told us what had been said.
+          cutNote.current = e.spoken_text;
+          stream.current = null; // do not speak the rest of that reply
+          waiting.current = null; // nor the stored copy of it when it arrives
+          // Stop writing the rest of it, but never while a command or an agent is running: the stop is shared.
+          if (!workingNow.current) cancelReply.current();
+          d({ type: 'interrupted', at });
+          break;
         case 'speech_end':
           d({ type: 'tts-end', at });
           break;
@@ -251,7 +280,28 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     return () => clearInterval(timer);
   }, [turn.voiceOn]);
 
-  // Speak the answer to the question that was asked, once it is written.
+  // Speak the answer while it is still being written: each sentence goes out as soon as it is complete.
+  const firstPiece = useRef(false);
+  useEffect(() => {
+    const stop = api.onReply((id, text) => {
+      const w = waiting.current;
+      const s = stream.current;
+      if (!state.current.voiceOn || !w || !s || id !== w.challengeId) return;
+      if (!firstPiece.current) {
+        firstPiece.current = true;
+        dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
+      }
+      for (const part of s.push(text)) send({ cmd: 'speak', id: streamId.current, text: part });
+    });
+    return () => {
+      stop.then((f) => f());
+    };
+  }, [send]);
+  useEffect(() => {
+    if (state.current.phase === 'idle' || state.current.phase === 'hearing') firstPiece.current = false;
+  }, [turn.phase]);
+
+  // The reply is stored: say whatever of it has not been said yet.
   const spokenFor = useRef<string | null>(null);
   useEffect(() => {
     const w = waiting.current;
@@ -269,15 +319,25 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     if (!reply || spokenFor.current === reply.id) return;
     spokenFor.current = reply.id;
     waiting.current = null;
-    dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
+    const live = stream.current;
+    stream.current = null;
+    if (live && live.started && !reply.isError) {
+      // It was spoken as it arrived: only the rest (and the pointer to what is on screen) is left.
+      const rest = live.finish();
+      for (const part of rest) send({ cmd: 'speak', id: streamId.current, text: part });
+      send({ cmd: 'speak_end', id: streamId.current });
+      if (live.count === 0) dispatchRef.current({ type: 'no-speech' });
+      return;
+    }
+    // Nothing arrived in pieces (or it failed): speak the stored message in one go.
+    if (!firstPiece.current) dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
     const text = reply.isError ? 'Something went wrong. The details are on screen.' : speakable(reply.text);
     if (!text) {
       dispatchRef.current({ type: 'no-speech' });
       return;
     }
-    const id = ++speechId.current;
-    // One command per sentence, so the first can start while the others are made.
-    for (const part of sentences(text)) send({ cmd: 'speak', id, text: part });
+    for (const part of sentences(text)) send({ cmd: 'speak', id: streamId.current, text: part });
+    send({ cmd: 'speak_end', id: streamId.current });
   }, [messages, challengeId, send]);
 
   // Tools and agents moving the orb to the side.

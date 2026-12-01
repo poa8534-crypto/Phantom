@@ -8,7 +8,7 @@ The goal in one sentence: **it should feel like talking to a person, not to a ro
 | # | Requirement | Status |
 |---|---|---|
 | R1 | Whenever I call it ("Hey Jarvis"), it responds. It listens at all times, like Siri. | wake works; re-arm bug fixed (phantom wake) |
-| R2 | **Even while it is explaining something I can interrupt it and ask, and it speaks normally without any issues.** | NOT DONE: this plan |
+| R2 | **Even while it is explaining something I can interrupt it and ask, and it speaks normally without any issues.** | P1 and P2 built and tested (see section 5); needs a live trial |
 | R3 | It should speak naturally, like a human; add emotion so it feels alive. | partly (voice chosen: Kokoro af_bella); emotion not done |
 | R4 | The orb appears at the bottom middle of the screen over any other application, rising in with an animation, **only the orb** (no box), a bit bigger. | done |
 | R5 | The listening sound is the soft marimba (number 1). Low and pleasant, nothing high. | done |
@@ -88,8 +88,8 @@ Cancel rules (interface), because the backend has one shared stop flag:
 
 | Phase | What | Target | Test |
 |---|---|---|---|
-| P1 | Stream speech from the reply pieces; one player per reply; speakable filter that tracks open code fences; never speak the stored message a second time | first spoken word within 1.5 s of the owner stopping (cloud model) | scripted: fake reply stream with a code fence split across chunks |
-| P2 | Worker-side interruption: duck, stop, resume, `interrupted{spoken_text}` | audio stopped within 300 ms of speech onset; a 150 ms blip does not stop it | file-as-microphone harness: overlapping speech stops playback; a cough does not; the event carries the spoken text |
+| P1 (built) | Stream speech from the reply pieces; one player per reply; speakable filter that tracks open code fences; never speak the stored message a second time | first spoken word within 1.5 s of the owner stopping (cloud model) | scripted: fake reply stream with a code fence split across chunks |
+| P2 (built) | Worker-side interruption: duck, stop, resume, `interrupted{spoken_text}` | the voice dips at the first clear speech frame; it stops about 0.5 s after you start (measured 487 ms; the speech detector needs about 0.2 s to be sure it is speech); a 150 ms cough does not stop it | file-as-microphone harness: overlapping speech stops playback; a cough does not; the event carries the spoken text |
 | P3 | Cancel semantics + context handoff (needs a Backend request) | an interrupted reply costs no red error card; the next answer refers to what was heard | UI logic tests; Backend test for a reply-only cancel |
 | P4 | "Hey Jarvis" while it speaks | interrupts within 500 ms; own voice never triggers it | harness |
 | P5 | Echo cancellation for speakers | 15 dB or more of echo removed; interruption works on laptop speakers | measured with the loopback harness |
@@ -108,3 +108,10 @@ Cancel rules (interface), because the backend has one shared stop flag:
 - A Bluetooth headset in call mode is narrowband; a wired headset or the laptop microphone is better for accuracy.
 - Test processes that switch the headset profile can disturb the running app's microphone. Tests use the file-as-microphone mode, which skips profile switching.
 - Echo cancellation changes system audio routing: it must be loaded and unloaded cleanly and must never become the default device.
+
+## 8. Progress log
+
+- P1: `ui/src/voice/stream.ts` speaks the reply as its pieces arrive (never from inside an open code block); the worker keeps one player per reply (`speak` per sentence, then `speak_end`). Tests: `ui/src/voice/stream.test.ts`.
+- P2: the worker keeps listening while it speaks, dips its voice at the first clear speech frame, stops after about 0.22 s of sustained speech and reports `interrupted{id, spoken_text}`. Test: `voice/bench/interrupt_test.py` (stops 487 ms after the first word; a cough is ignored; the reply otherwise finishes).
+- P3 (interface half): after a cut, the next question carries a note of what was actually heard; the reply is cancelled only while no tool or agent runs. The Backend half (a reply-only cancel without a failure note) is requested in COORDINATION.md. Until then an interruption may leave a red "cancelled" card in the chat.
+- Not yet: P4 (wake phrase while it speaks), P5 (echo cancellation for speakers; interruption is on by default and assumes a headset), P6 (acknowledgements, pace, emotion), P7 (tuning redesign).

@@ -68,19 +68,25 @@ test('an empty transcript ends the turn without asking the model', () => {
   assert.equal(state.phase, 'idle');
 });
 
-test('you can interrupt the assistant, but a blip does not', () => {
+test('when the worker reports an interruption, it goes straight to listening', () => {
   const speaking = run([on, { type: 'vad', speaking: true, at: 0 }, { type: 'vad', speaking: false, at: 900 }, { type: 'tick', at: 1300 }, { type: 'transcript', text: 'hi', final: true, at: 1600 }, { type: 'tts-start', at: 2000 }]).state;
   assert.equal(speaking.phase, 'speaking');
-  // A click: speech starts and stops again within the window.
-  const blip = run([{ type: 'vad', speaking: true, at: 3000 }, { type: 'vad', speaking: false, at: 3050 }, { type: 'tick', at: 3400 }], speaking);
-  assert.equal(blip.state.phase, 'speaking');
-  assert.deepEqual(blip.actions, []);
-  // The detector sends ONE 'speaking' event and then nothing until you stop, so the clock must notice.
-  const early = run([{ type: 'vad', speaking: true, at: 3000 }, { type: 'tick', at: 3000 + DEFAULT_CONFIG.bargeInMs - 50 }], speaking);
-  assert.equal(early.state.phase, 'speaking');
-  const barge = run([{ type: 'vad', speaking: true, at: 3000 }, { type: 'tick', at: 3000 + DEFAULT_CONFIG.bargeInMs }], speaking);
-  assert.deepEqual(barge.actions, [{ type: 'stop-speaking' }]);
-  assert.equal(barge.state.phase, 'hearing');
+  // Speech starting while it talks is the worker's business: nothing happens here until it says so.
+  const during = run([{ type: 'vad', speaking: true, at: 3000 }, { type: 'tick', at: 3600 }], speaking);
+  assert.equal(during.state.phase, 'speaking');
+  assert.deepEqual(during.actions, []);
+  const cut = run([{ type: 'interrupted', at: 3250 }], speaking);
+  assert.equal(cut.state.phase, 'hearing');
+  assert.equal(cut.state.questionPending, false);
+  // Your words then flow as any turn does.
+  const turn = run([{ type: 'vad', speaking: false, at: 5000 }, { type: 'tick', at: 5400 }], cut.state);
+  assert.deepEqual(turn.actions, [{ type: 'stop-recording' }]);
+});
+
+test('an interruption while it is still thinking also goes to listening', () => {
+  const thinking = run([on, { type: 'vad', speaking: true, at: 0 }, { type: 'vad', speaking: false, at: 900 }, { type: 'tick', at: 1300 }, { type: 'transcript', text: 'hi', final: true, at: 1600 }]).state;
+  assert.equal(thinking.phase, 'thinking');
+  assert.equal(run([{ type: 'interrupted', at: 2000 }], thinking).state.phase, 'hearing');
 });
 
 test('running tools move the orb to the side, and back when they finish', () => {

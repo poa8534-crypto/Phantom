@@ -21,8 +21,8 @@ type Reply<T> = Result<T, String>;
 static OVERLAY_TURN: AtomicU64 = AtomicU64::new(0);
 
 /// What the window may tell the worker. Anything else is refused.
-const COMMANDS: [&str; 12] = [
-    "warm", "start", "stop", "arm", "rearm", "disarm", "finish", "discard", "speak", "stop_speaking", "barge_in", "quit",
+const COMMANDS: [&str; 13] = [
+    "warm", "start", "stop", "arm", "rearm", "disarm", "finish", "discard", "speak", "speak_end", "stop_speaking", "barge_in", "quit",
 ];
 /// The longest text sent to be spoken in one command.
 const MAX_SPEECH: usize = 1_500;

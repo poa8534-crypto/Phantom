@@ -263,7 +263,16 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     resolvingApprovalId !== null ||
     (activeChallenge?.squadWorkers.some((w) => w.status === 'running' || w.status === 'waiting_approval') ?? false);
   const voice = useVoice({
-    onAsk: (text) => handleSendCommand(text),
+    // After an interruption the old reply may still be finishing: wait a moment for the turn to be free, so the
+    // new question is not refused.
+    onAsk: async (text) => {
+      for (let i = 0; i < 40 && busyRef.current; i++) await new Promise((r) => setTimeout(r, 100));
+      return handleSendCommand(text);
+    },
+    // Only the reply is cancelled, and only when no tool or agent is running (the stop is shared with them).
+    onCancelReply: () => {
+      api.stop().catch(() => {});
+    },
     onNotice: showToast,
     challengeId: activeChallenge?.id ?? '',
     messages: activeChallenge?.messages ?? [],
