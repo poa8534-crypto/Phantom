@@ -5,7 +5,8 @@
 # Language models are not included.
 set -eu
 cd "$(dirname "$0")/.."
-deb=$(ls desktop/target/release/bundle/deb/*.deb 2>/dev/null | head -1)
+# The newest package: an older build (an earlier version number) may still be lying next to it.
+deb=$(ls -t desktop/target/release/bundle/deb/*.deb 2>/dev/null | head -1)
 [ -n "$deb" ] || { echo "Build first: packaging/build.sh" >&2; exit 1; }
 out=dist/ctfdeck-laptop
 rm -rf "$out"
