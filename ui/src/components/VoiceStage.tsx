@@ -25,6 +25,9 @@ interface VoiceStageProps {
   transcript?: string;
   onStop: () => void;
   onEndVoice: () => void;
+  /** Whether speaking over the assistant interrupts it. Only sensible with headphones. */
+  bargeIn?: boolean;
+  onBargeIn?: (on: boolean) => void;
 }
 
 const ORB = 320;
@@ -37,7 +40,7 @@ const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
  * blurred background. While agents work, it glides to a card at the side and
  * says what is going on.
  */
-export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice }: VoiceStageProps) {
+export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn }: VoiceStageProps) {
   const [win, setWin] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const onResize = () => setWin({ w: window.innerWidth, h: window.innerHeight });
@@ -114,6 +117,12 @@ export function VoiceStage({ mode, state, caption, level, theme, tasks, transcri
         <div className="text-[20px] font-medium text-slate-900 dark:text-slate-100">{caption}</div>
         {transcript && (
           <p className="max-w-xl text-[14px] leading-relaxed text-slate-600 dark:text-slate-300 line-clamp-3">{transcript}</p>
+        )}
+        {onBargeIn && (
+          <label className="mt-1 flex items-center gap-2 text-[12px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+            <input type="checkbox" checked={!!bargeIn} onChange={(e) => onBargeIn(e.target.checked)} />
+            I am wearing headphones: let me interrupt
+          </label>
         )}
         <button
           type="button"

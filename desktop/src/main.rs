@@ -10,7 +10,9 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+mod voice;
 
 struct App {
     service: Arc<Service>,
@@ -232,15 +234,17 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app)
+        .manage(voice::Voice::default())
         .invoke_handler(tauri::generate_handler![
             call, remote_state, peers, set_sharing, set_remote_terminal, add_host, use_host, forget_host, windows,
-            capture, open_bench
+            capture, open_bench, voice::voice_status, voice::voice_send
         ])
         .build(tauri::generate_context!())
         .expect("cannot start the window")
-        .run(|_, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                // Stops a loaded model and anything else still running.
+                // Stops the voice worker, a loaded model and anything else still running.
+                app.state::<voice::Voice>().shutdown();
                 process::kill_all();
             }
         });

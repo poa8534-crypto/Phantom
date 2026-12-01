@@ -64,6 +64,8 @@ export type TurnEvent =
   | { type: 'transcript'; text: string; final: boolean; at: number }
   | { type: 'llm-first-token'; at: number }
   | { type: 'llm-done'; at: number }
+  /** The reply has nothing that can be said aloud (only code, or an error). */
+  | { type: 'no-speech' }
   | { type: 'task-start' }
   | { type: 'task-end'; at: number }
   | { type: 'tts-start'; at: number }
@@ -180,6 +182,9 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
     }
     case 'tts-end':
       if (s.phase === 'speaking') s = { ...settle(s), interruptingSince: undefined };
+      break;
+    case 'no-speech':
+      if (s.phase === 'thinking') s = settle(s);
       break;
     case 'llm-done':
       // A reply with nothing to say aloud ends the turn without any speech.

@@ -1,0 +1,173 @@
+//! The voice worker: the microphone and the speaker.
+//!
+//! Listening, speech-to-text and text-to-speech run in their own process, `voice/worker.py`,
+//! inside a private Python environment (see `voice/install.sh`). Everything stays on this
+//! computer. This file starts that process when the user turns voice on, passes the
+//! interface's commands to it, and passes what it reports (levels, speech detected, the
+//! transcript) to the window as `voice` events. It decides nothing about the conversation.
+
+use serde_json::{Value, json};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tauri::{AppHandle, Emitter, State};
+
+type Reply<T> = Result<T, String>;
+
+/// What the window may tell the worker. Anything else is refused.
+const COMMANDS: [&str; 8] = ["start", "stop", "finish", "discard", "speak", "stop_speaking", "barge_in", "quit"];
+/// The longest text sent to be spoken in one command.
+const MAX_SPEECH: usize = 1_500;
+
+struct Worker {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+#[derive(Default)]
+pub struct Voice {
+    worker: Arc<Mutex<Option<Worker>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+/// The Python of the private voice environment.
+fn python() -> PathBuf {
+    std::env::var_os("CTFDECK_VOICE_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/opt/ctfdeck-voice/bin/python"))
+}
+
+/// Where the speech models are kept.
+fn data() -> PathBuf {
+    std::env::var_os("CTFDECK_VOICE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share/ctfdeck/voice"))
+}
+
+/// `voice/worker.py` next to a development build, in the installed project, or in the package.
+fn worker_script() -> Option<PathBuf> {
+    let mut places: Vec<PathBuf> = Vec::new();
+    if let Some(p) = std::env::var_os("CTFDECK_VOICE_WORKER") {
+        places.push(p.into());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        // desktop/target/release/ctfdeck -> the project folder.
+        places.push(exe.ancestors().nth(4).unwrap_or(Path::new("/")).join("voice/worker.py"));
+    }
+    places.push(home().join("ctfdeck/voice/worker.py"));
+    places.push("/usr/share/ctfdeck/voice/worker.py".into());
+    places.into_iter().find(|p| p.is_file())
+}
+
+fn ready_reason() -> Option<String> {
+    if !python().is_file() {
+        return Some("the speech tools are not installed: run voice/install.sh".into());
+    }
+    if worker_script().is_none() {
+        return Some("voice/worker.py was not found".into());
+    }
+    let models = data();
+    if !models.join("whisper").is_dir() || !models.join("piper").is_dir() {
+        return Some("the speech models are not downloaded: run voice/install.sh".into());
+    }
+    None
+}
+
+fn log_file() -> Option<File> {
+    let path = data().parent()?.join("voice-worker.log");
+    OpenOptions::new().create(true).write(true).truncate(true).open(path).ok()
+}
+
+impl Voice {
+    /// Stops the worker. Called when the window closes.
+    pub fn shutdown(&self) {
+        if let Some(mut w) = lock(&self.worker).take() {
+            let _ = writeln!(w.stdin, r#"{{"cmd":"quit"}}"#);
+            let _ = w.child.kill();
+            let _ = w.child.wait();
+        }
+    }
+
+    fn spawn(&self, window: &AppHandle) -> Reply<()> {
+        if let Some(why) = ready_reason() {
+            return Err(why);
+        }
+        let script = worker_script().ok_or("voice/worker.py was not found")?;
+        let mut child = Command::new(python())
+            .arg(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(log_file().map(Stdio::from).unwrap_or_else(Stdio::null))
+            .spawn()
+            .map_err(|e| format!("cannot start the voice worker: {e}"))?;
+        let stdin = child.stdin.take().ok_or("no input to the voice worker")?;
+        let stdout = child.stdout.take().ok_or("no output from the voice worker")?;
+        let pid = child.id();
+        *lock(&self.worker) = Some(Worker { child, stdin });
+
+        let window = window.clone();
+        let slot = Arc::clone(&self.worker);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                    let _ = window.emit("voice", event);
+                }
+            }
+            // The worker ended: say so, unless a newer one has taken its place.
+            let mut guard = lock(&slot);
+            if guard.as_ref().is_some_and(|w| w.child.id() == pid) {
+                *guard = None;
+                let _ = window.emit("voice", json!({"event": "exited"}));
+            }
+        });
+        Ok(())
+    }
+}
+
+/// Whether voice can be used here, and if not, why not.
+#[tauri::command(async)]
+pub fn voice_status(voice: State<Voice>) -> Value {
+    let reason = ready_reason();
+    json!({
+        "available": reason.is_none(),
+        "reason": reason,
+        "running": lock(&voice.worker).is_some(),
+    })
+}
+
+/// Pass one command to the worker, starting it first if it is not running.
+#[tauri::command(async)]
+pub fn voice_send(window: AppHandle, voice: State<Voice>, command: Value) -> Reply<()> {
+    let name = command["cmd"].as_str().ok_or("no command")?;
+    if !COMMANDS.contains(&name) {
+        return Err(format!("unknown voice command: {name}"));
+    }
+    if name == "speak" && command["text"].as_str().is_some_and(|t| t.len() > MAX_SPEECH) {
+        return Err("too much text to speak at once".into());
+    }
+    if name == "quit" {
+        voice.shutdown();
+        return Ok(());
+    }
+    let running = lock(&voice.worker).is_some();
+    if !running {
+        // Only turning voice on starts the worker; anything else has nothing to talk to.
+        if !matches!(name, "start" | "speak") {
+            return Ok(());
+        }
+        voice.spawn(&window)?;
+    }
+    let mut guard = lock(&voice.worker);
+    let worker = guard.as_mut().ok_or("the voice worker stopped")?;
+    writeln!(worker.stdin, "{command}").map_err(|e| format!("the voice worker stopped: {e}"))?;
+    worker.stdin.flush().map_err(|e| e.to_string())
+}

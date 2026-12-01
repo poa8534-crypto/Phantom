@@ -6,6 +6,7 @@ import { ExecutionStudio } from './components/ExecutionStudio';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { VoiceStage, type StageTask } from './components/VoiceStage';
+import { useVoice } from './voice/useVoice';
 import type { VoiceOrbState } from './orb/VoiceOrb';
 import { ResizeHandle, usePersistentFlag, usePersistentNumber } from './layout';
 import { BackendStatusModal } from './components/modals/BackendStatusModal';
@@ -36,7 +37,6 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const [activeTab, setActiveTab] = useState<StudioTab>('investigate');
   // The first screen is a clean home; it becomes the conversation view after the first question.
   const [home, setHome] = useState(true);
-  const [voiceOn, setVoiceOn] = useState(demoVoice?.on ?? false);
   const [orbInfo, setOrbInfo] = useState<{ state: VoiceOrbState; caption?: string }>({ state: 'idle' });
   const stageLevel = useRef(0);
   // Panels: widths are remembered; narrow windows start with the tools panel closed.
@@ -216,6 +216,20 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     }
   };
 
+  // Voice: the microphone and speaker live in a separate worker; this connects them to the conversation.
+  const voiceWorking =
+    running ||
+    resolvingApprovalId !== null ||
+    (activeChallenge?.squadWorkers.some((w) => w.status === 'running' || w.status === 'waiting_approval') ?? false);
+  const voice = useVoice({
+    onAsk: (text) => handleSendCommand(text),
+    onNotice: showToast,
+    messages: activeChallenge?.messages ?? [],
+    working: voiceWorking,
+    level: stageLevel,
+  });
+  const voiceOn = voice.voiceOn || (demoVoice?.on ?? false);
+
   /** Anything that runs tools: show the terminal, live output and Stop. */
   const runTool = async (action: () => Promise<Challenge>, done: string, inline = false) => {
     setLive('');
@@ -391,17 +405,10 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   if (isBusy && !working) tasks.push({ id: 'think', label: 'Thinking it through', detail: undefined });
   // Agents and tools at work move the orb to the side. Talking with it fills the screen.
   const stageMode = working ? 'dock' : voiceOn ? 'takeover' : 'hidden';
-  const stageState: VoiceOrbState = demoVoice?.state ?? orbInfo.state;
-  const stageCaption = demoVoice?.caption ?? orbInfo.caption ?? '';
+  const stageState: VoiceOrbState = demoVoice?.state ?? (voice.voiceOn ? voice.orbState : orbInfo.state);
+  const stageCaption = demoVoice?.caption ?? (voice.voiceOn ? voice.caption : orbInfo.caption) ?? '';
 
-  const toggleVoice = () => {
-    if (voiceOn) {
-      setVoiceOn(false);
-      return;
-    }
-    // Voice needs speech tools that are not part of the app yet.
-    showToast('Voice is not set up yet: no microphone or speech engine is installed.');
-  };
+  const toggleVoice = () => (voice.voiceOn ? voice.stop() : voice.start());
 
   const openStudioTab = (tab: StudioTab) => {
     setActiveTab(tab);
@@ -533,9 +540,11 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         level={stageLevel}
         theme={theme}
         tasks={tasks}
-        transcript={demoVoice?.transcript}
+        transcript={demoVoice?.transcript ?? (voice.voiceOn ? voice.heard : undefined)}
+        bargeIn={voice.bargeIn}
+        onBargeIn={voice.setBargeIn}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
-        onEndVoice={() => setVoiceOn(false)}
+        onEndVoice={voice.stop}
       />
 
       {/* Modals */}

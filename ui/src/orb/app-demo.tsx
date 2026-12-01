@@ -42,11 +42,52 @@ w.__TAURI_INTERNALS__ = {
     if (cmd === 'remote_state') return { terminal: false, current: null, hosts: [], sharing: false, wanted: false, address: null, code: '' };
     if (cmd === 'peers') return [];
     if (cmd === 'call' && args.command === 'workspace') return workspace;
-    if (cmd === 'call' && args.command === 'ask') return new Promise(() => {}); // never answers: stays busy
+    if (cmd === 'voice_status') return { available: true, reason: null, running: false };
+    if (cmd === 'voice_send') { simWorker(args.command); return null; }
+    if (cmd === 'call' && args.command === 'ask') {
+      if (sim) {
+        await sleep(900);
+        // The assistant answers: a sentence and a command, which the voice must not read out.
+        const answer = agent('s2', 'The file is a PNG, so look for hidden data inside it. Run **binwalk** and tell me what it finds.\n\n```run\nbinwalk -e /home/user/.local/share/ctfdeck/work/1/evidence.png\n```', {
+          approval: approval('pending', 'binwalk -e /home/user/.local/share/ctfdeck/work/1/evidence.png'),
+        });
+        return { ...challenges[0], messages: [...challenges[0].messages, user('s1', 'where do I start with the image'), answer] };
+      }
+      return new Promise(() => {}); // never answers: stays busy
+    }
     return null;
   },
 };
 w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+
+const sim = new URLSearchParams(location.search).get('sim') === 'voice';
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const fire = (event: string, payload: unknown) => {
+  const h = (w.__handlers ?? {})[event];
+  if (h !== undefined) cbs.get(h)?.({ event, id: 0, payload });
+};
+const say = (payload: unknown) => fire('voice', payload);
+
+/** A pretend voice worker: hears a sentence, then plays back whatever it is told to speak. */
+function simWorker(command: any) {
+  w.__voiceLog = [...(w.__voiceLog ?? []), command];
+  if (command.cmd === 'start') {
+    say({ event: 'ready', stt: 'small.en', voice: 'en_US-lessac-medium', source: 'sim' });
+    let t = 0;
+    const level = setInterval(() => { t += 33; say({ event: 'level', level: t > 1000 && t < 2300 ? 0.5 + 0.4 * Math.sin(t / 60) : 0.03 }); if (t > 9000) clearInterval(level); }, 33);
+    setTimeout(() => say({ event: 'vad', speaking: true }), 1000);
+    setTimeout(() => say({ event: 'vad', speaking: false }), 2300);
+  }
+  if (command.cmd === 'finish') setTimeout(() => say({ event: 'transcript', text: 'where do I start with the image', final: true, ms: 420 }), 450);
+  if (command.cmd === 'speak') {
+    say({ event: 'speech_start', id: command.id });
+    let n = 0;
+    const iv = setInterval(() => {
+      say({ event: 'speech_level', level: 0.4 + 0.4 * Math.sin(n++ / 2) });
+      if (n > 40) { clearInterval(iv); say({ event: 'speech_level', level: 0 }); say({ event: 'speech_end', id: command.id, interrupted: false }); }
+    }, 50);
+  }
+}
 
 function challenge(id: string, name: string, category: string, extra: Partial<Challenge> = {}): Challenge {
   return {
@@ -98,6 +139,10 @@ setTimeout(() => {
   const buttons = [...document.querySelectorAll('button')];
   const tab = params.get('tab');
   if (tab) buttons.find((b) => b.getAttribute('role') === 'tab' && b.textContent?.startsWith(tab))?.click();
+  if (params.get('sim') === 'voice') {
+    setTimeout(() => { document.body.setAttribute('data-voicelog', JSON.stringify(w.__voiceLog ?? [])); }, 8500);
+    buttons.find((b) => b.getAttribute('aria-label') === 'Talk')?.click();
+  }
   if (params.get('view') === 'chat') document.querySelector<HTMLElement>('nav button[aria-current], nav .overflow-y-auto button')?.click();
   if (params.get('theme') === 'light') buttons.find((b) => b.textContent?.trim() === 'Light')?.click();
 }, 400);

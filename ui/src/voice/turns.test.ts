@@ -112,3 +112,16 @@ test('events are ignored while voice is off, and ending voice resets everything'
   assert.equal(r.state.voiceOn, false);
   assert.equal(r.state.phase, 'idle');
 });
+
+test('a reply with nothing to say aloud ends the turn quietly', () => {
+  const { state } = run([
+    on,
+    { type: 'vad', speaking: true, at: 0 },
+    { type: 'vad', speaking: false, at: 900 },
+    { type: 'tick', at: 1500 },
+    { type: 'transcript', text: 'run it', final: true, at: 1800 },
+    { type: 'llm-first-token', at: 2000 },
+    { type: 'no-speech' },
+  ]);
+  assert.equal(state.phase, 'idle');
+});
