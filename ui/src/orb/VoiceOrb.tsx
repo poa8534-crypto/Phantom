@@ -58,6 +58,8 @@ export interface VoiceOrbProps {
   color?: string;
   /** Optional second colour; the cloud drifts between the two. */
   colorTo?: string;
+  /** Colour the far/dim dots fade into (match the background). Default black. */
+  fadeTo?: string;
   paused?: boolean;
   className?: string;
   style?: CSSProperties;
@@ -132,6 +134,7 @@ export function VoiceOrb({
   size = 140,
   color = '#e8f0ff',
   colorTo,
+  fadeTo = '#000000',
   paused = false,
   className,
   style,
@@ -148,10 +151,11 @@ export function VoiceOrb({
     return { opts, speed, data: precomputeVoice(opts) };
   }, [size]);
 
-  const rampA = useMemo(() => buildRamp(parseColor(color, [0.9, 0.94, 1] as RGB)), [color]);
+  const fade = useMemo(() => parseColor(fadeTo, [0, 0, 0] as RGB), [fadeTo]);
+  const rampA = useMemo(() => buildRamp(parseColor(color, [0.9, 0.94, 1] as RGB), fade), [color, fade]);
   const rampB = useMemo(
-    () => (colorTo ? buildRamp(parseColor(colorTo, [0.5, 0.7, 1] as RGB)) : null),
-    [colorTo],
+    () => (colorTo ? buildRamp(parseColor(colorTo, [0.5, 0.7, 1] as RGB), fade) : null),
+    [colorTo, fade],
   );
 
   useEffect(() => {

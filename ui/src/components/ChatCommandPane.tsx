@@ -19,6 +19,8 @@ import {
 import { ChatMatrixCanvas } from './ChatMatrixCanvas';
 import { ConnectionMenu } from './ConnectionMenu';
 import { api, type RemoteState } from '../api';
+import { AssistantPresence } from './AssistantPresence';
+import type { VoiceOrbState } from '../orb/VoiceOrb';
 
 interface ChatCommandPaneProps {
   theme: ThemeMode;
@@ -64,10 +66,28 @@ export function ChatCommandPane({
   const [prompt, setPrompt] = useState('');
   // Kept here so that streaming a reply redraws only this pane.
   const [draft, setDraft] = useState('');
+  // Drives the orb's pulse. Streamed text and keystrokes bump it; it decays
+  // on its own so the orb breathes with the activity, not a fixed loop.
+  const orbLevel = useRef(0);
+  useEffect(() => {
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(100, now - last);
+      last = now;
+      orbLevel.current *= Math.exp(-dt / 140);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
   useEffect(() => {
     setDraft('');
     const listener = api.onReply((id, text) => {
-      if (id === activeChallenge.id) setDraft((old) => old + text);
+      if (id === activeChallenge.id) {
+        setDraft((old) => old + text);
+        orbLevel.current = Math.min(1, 0.45 + text.length / 30);
+      }
     });
     return () => {
       listener.then((stop) => stop());
@@ -97,6 +117,37 @@ export function ChatCommandPane({
   };
 
   const latestArtifactName = activeChallenge.artifacts[0]?.name;
+
+  // A failed reply flashes the orb for a few seconds, then it recovers.
+  const lastMsg = activeChallenge.messages[activeChallenge.messages.length - 1];
+  const [errorFlashId, setErrorFlashId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lastMsg?.isError) return;
+    setErrorFlashId(lastMsg.id);
+    const t = setTimeout(() => setErrorFlashId(null), 5000);
+    return () => clearTimeout(t);
+  }, [lastMsg?.id, lastMsg?.isError]);
+
+  const approvalPending = activeChallenge.messages.some((m) => m.approval?.status === 'pending');
+  let orbState: VoiceOrbState = 'idle';
+  let orbCaption: string | undefined;
+  if (isBusy && draft) {
+    orbState = 'speaking';
+  } else if (isBusy) {
+    orbState = model.local ? 'connecting' : 'thinking';
+    orbCaption = model.local ? 'Loading the model…' : undefined;
+  } else if (resolvingApprovalId) {
+    orbState = 'thinking';
+    orbCaption = 'Running the tool…';
+  } else if (prompt.trim()) {
+    orbState = 'listening';
+  } else if (approvalPending) {
+    orbState = 'listening';
+    orbCaption = 'Waiting for your OK';
+    orbLevel.current = Math.max(orbLevel.current, 0.18);
+  } else if (errorFlashId && errorFlashId === lastMsg?.id) {
+    orbState = 'failed';
+  }
 
   return (
     <section className="relative w-full lg:w-[42%] h-1/2 lg:h-full smoked-glass-chat border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-emerald-500/20 flex flex-col min-h-0 overflow-hidden">
@@ -258,6 +309,8 @@ export function ChatCommandPane({
         </div>
       </header>
 
+      <AssistantPresence state={orbState} caption={orbCaption} level={orbLevel} theme={theme} />
+
       {/* Conversational Feed */}
       <div className="relative z-10 flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5">
         {/* Active Target & Artifact Strip */}
@@ -389,7 +442,10 @@ export function ChatCommandPane({
           <textarea
             rows={2}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(e) => {
+              setPrompt(e.target.value);
+              orbLevel.current = Math.min(1, orbLevel.current + 0.5);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
