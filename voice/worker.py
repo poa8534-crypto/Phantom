@@ -541,20 +541,32 @@ class WakeWord:
         import openwakeword
         from openwakeword.model import Model
 
-        path = Path(openwakeword.__file__).parent / "resources" / "models" / "hey_jarvis_v0.1.onnx"
-        self.model = Model(wakeword_model_paths=[str(path)])
+        self.path = Path(openwakeword.__file__).parent / "resources" / "models" / "hey_jarvis_v0.1.onnx"
+        self.model = self._make()
         self.buf = np.zeros(0, dtype=np.int16)
         self.hits = 0
         self.debug = os.environ.get("CTFDECK_WAKE_DEBUG") == "1"
         self._peak, self._sumsq, self._n, self._t = 0.0, 0.0, 0, time.monotonic()
 
-    def reset(self) -> None:
+    def _make(self):
+        from openwakeword.model import Model
+
+        return Model(wakeword_model_paths=[str(self.path)])
+
+    def flush(self) -> None:
+        """Drop audio waiting to be analysed. Cheap."""
         self.buf = np.zeros(0, dtype=np.int16)
         self.hits = 0
-        try:
-            self.model.reset()
-        except Exception:  # noqa: BLE001 - older versions have no reset
-            pass
+
+    def reset(self) -> None:
+        """Forget everything heard so far, ready for a new call.
+
+        The library's own reset() clears only its prediction buffer, not the audio, spectrogram and embedding
+        buffers that hold the last phrase. While a conversation runs the model is not fed, so that phrase stays in
+        its memory, and the moment listening resumes it fires on its own echo. A fresh model has no memory.
+        """
+        self.flush()
+        self.model = self._make()
 
     def feed(self, frame: np.ndarray) -> float | None:
         """Hand over audio. Returns the score when the phrase was just heard."""
@@ -610,7 +622,7 @@ class Listener:
         t0 = time.monotonic()
         timing: dict[str, int] = {}
         # Look again each time: a headset may have connected since the last time.
-        picked = pick_source()
+        picked = ("test-file", "test audio") if os.environ.get("CTFDECK_TEST_AUDIO") else pick_source()
         timing["pick_ms"] = int((time.monotonic() - t0) * 1000)
         if not picked:
             emit(event="error", message="no microphone found")
@@ -647,6 +659,11 @@ class Listener:
         self.thread.start()
 
     def _open_stream(self) -> subprocess.Popen:
+        test_audio = os.environ.get("CTFDECK_TEST_AUDIO")  # tests only: a WAV file in place of the microphone
+        if test_audio:
+            proc = subprocess.Popen([sys.executable, str(Path(__file__).parent / "bench" / "feed_wav.py"), test_audio], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.proc = proc
+            return proc
         proc = subprocess.Popen(
             ["pw-record", "--target", self.source, "--rate", str(RATE), "--channels", "1", "--format", "s16", "--latency", "32ms", "-"],
             stdout=subprocess.PIPE,
@@ -711,6 +728,7 @@ class Listener:
         gate = Gate()
         count = 0
         want = FRAME * 2
+        wake_dirty = False
         try:
             stalls = 0
             recoveries = 0
@@ -772,8 +790,12 @@ class Listener:
                     with self.lock:
                         self.utt.pre.append(frame)  # a moment of history, so the first words after the phrase are not clipped
                     if speaking_now:
-                        self.wake.reset()
+                        wake_dirty = True  # its own voice went past; start the detector afresh once that is over
+                        self.wake.flush()
                         continue
+                    if wake_dirty:
+                        self.wake.reset()
+                        wake_dirty = False
                     score = self.wake.feed(frame)
                     if score is not None:
                         with self.lock:
