@@ -65,11 +65,30 @@ test('addresses, short paths and tilde-fenced code are not read out', () => {
 });
 
 test('web search phrases, and sources are never spoken', () => {
-  assert.equal(isWebSearch('search for the latest rust version'), true);
-  assert.equal(isWebSearch('Look up CVE 2024 3094'), true);
-  assert.equal(isWebSearch('what does this file contain'), false);
-  assert.equal(isWebSearch('search'), false);
+  // Only explicit web phrases search the web.
+  for (const said of [
+    'search the web for the latest rust version',
+    'Search the web, for the latest rust version.',
+    'search online for CVE 2024 3094',
+    'Search the internet for the newest Kali release',
+    'look up online the default tomcat password',
+    'Google: CVE 2024 3094',
+    'can you google the latest rust version',
+    'web search rust release notes',
+  ]) assert.equal(isWebSearch(said), true, said);
+  // Everyday phrasing about the challenge stays with the chosen model.
+  for (const said of [
+    'find out what this binary does',
+    'search for the flag in the pcap',
+    'look up the strings in the file',
+    'Look up CVE 2024 3094',
+    'what does this file contain',
+    'search',
+    'search the web',
+    "Google's DNS is at which address?",
+  ]) assert.equal(isWebSearch(said), false, said);
   assert.equal(webQuestion('search the web for rust version'), 'rust version');
+  assert.equal(webQuestion('Google: rust version'), 'rust version');
   const said = speakable('Rust is at 1.100. Should I proceed?\nSRC: https://blog.rust-lang.org/x');
   assert.ok(!said.includes('SRC') && !said.includes('link') && said.startsWith('Rust is at 1.100. Should I proceed?'), said);
 });

@@ -21,8 +21,11 @@ const INDENTED_CODE = /^(?: {4,}|\t)(?![-*+]\s|\d+[.)]\s)\S.*$/gm;
 // One bare word, such as a tool name. Anything else in backticks is code and stays on screen.
 const BARE_WORD = /^[A-Za-z][A-Za-z0-9_-]{1,20}$/;
 
-const WEB_LEAD = /^\s*(?:please\s+)?(?:can you\s+)?(?:search(?:\s+the\s+web|\s+online)?(?:\s+for)?|look\s+up|look\s+online\s+for|google|find\s+out)\s+(?=\S)/i;
-/** A spoken request to search the web ("search for ...", "look up ..."). */
+// Only an explicit request for the web: "search the web / online / the internet for", "look up online",
+// "google", "web search". Everyday phrasing ("find out what this binary does", "search for the flag in the pcap",
+// "look up the strings") is a question about the challenge and stays with the chosen model.
+const WEB_LEAD = /^\s*(?:(?:please|okay|ok)[\s,]+)?(?:(?:can|could|would) you[\s,]+)?(?:please[\s,]+)?(?:search\s+(?:the\s+web|online|the\s+internet)(?:\s+for)?|look\s+up\s+online(?:\s+for)?|look\s+online\s+for|google|(?:do\s+a\s+)?web\s+search(?:\s+for)?)[\s,:.]+(?=\S)/i;
+/** A spoken request to search the web ("search the web for ...", "google ..."). */
 export const isWebSearch = (spoken: string): boolean => WEB_LEAD.test(spoken);
 /** The question without the "search for". */
 export const webQuestion = (spoken: string): string => spoken.replace(WEB_LEAD, '').trim() || spoken;

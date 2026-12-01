@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { speakable, sentences } from './speakable';
 import { ReplyStream } from './stream';
+import { lastIdBefore } from './asking';
 import { ACKNOWLEDGEMENTS, moodOf, nextPace, paceIntent, PITCH, SPEED, type Mood } from './mood';
 import { api } from '../api';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
@@ -10,9 +11,13 @@ import { voiceApi, type VoiceCommand, type VoiceEvent } from './client';
 import type { ChatMessage } from '../types';
 
 interface Options {
-  /** Send a question to the assistant. Resolves false if it could not be sent. */
-  /** Ask the assistant. `onStart` is called right before the question is really sent, so replies of an older question are not mistaken for this one's. */
-  onAsk: (text: string, onStart: () => void) => Promise<boolean>;
+  /**
+   * Ask the assistant (App waits for the turn with `waitForTurn` from ./asking). Call `onStart` with the challenge the question really goes to, right before it is sent; it
+   * returns false when a newer question (or an interruption) took over, and then the question must not be sent.
+   * `isCurrent` says the same without starting, for waiting. Resolves false if it could not be sent, or with a
+   * sentence to say aloud instead (a refusal, such as a web search with a local model).
+   */
+  onAsk: (text: string, onStart: (challengeId: string) => boolean, isCurrent: () => boolean) => Promise<boolean | string>;
   /** Show a message to the user. */
   onNotice: (message: string) => void;
   /** The open challenge, and its conversation, to find the reply to speak. */
@@ -43,6 +48,8 @@ interface Waiting {
   lastId: string;
   /** The question has really been sent (until then no stored message can be its answer). */
   started?: boolean;
+  /** Which question this is: a newer one, a pace command or an interruption makes an older one stale. */
+  seq: number;
 }
 
 /** The owner ticked the interrupt box themselves (a wired headset, say): trust it even where no headset was detected. */
@@ -97,6 +104,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
 
   const state = useRef(turn);
   const waiting = useRef<Waiting | null>(null);
+  const askSeq = useRef(0);
   // Ids of spoken replies only ever grow, even across a reload of the window (the worker outlives it).
   const speechId = useRef(Math.floor(Date.now() / 1000));
   // The reply being spoken as it is written, and what the owner heard of the last one that was cut off.
@@ -164,6 +172,20 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     if (ackTimer.current !== null) clearTimeout(ackTimer.current);
     ackTimer.current = null;
   }, []);
+  // Say one short sentence of our own as this turn's answer (a pace confirmation, a refusal), and end it at once, so
+  // the worker closes the player and listening resumes without waiting out its hold.
+  const sayNow = useCallback(
+    (text: string) => {
+      clearAck();
+      waiting.current = null;
+      stream.current = null;
+      const id = (streamId.current = ++speechId.current);
+      dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
+      speakPart(id, text);
+      send({ cmd: 'speak_end', id });
+    },
+    [send, speakPart, clearAck],
+  );
 
   const dispatch = useCallback(
     (ev: TurnEvent) => {
@@ -180,7 +202,11 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         if (a.type === 'stop-recording') send({ cmd: 'finish', turn: ++turnId.current });
         else if (a.type === 'discard-recording') send({ cmd: 'discard' });
         else if (a.type === 'stop-speaking') send({ cmd: 'stop_speaking' });
-        else if (a.type === 'gave-up') notice.current('No answer came back in time, so I am listening again.');
+        else if (a.type === 'gave-up') {
+          // A question still waiting for the turn to be free is dropped, not sent minutes later.
+          if (waiting.current && !waiting.current.started) waiting.current = null;
+          notice.current('No answer came back in time, so I am listening again.');
+        }
         else if (a.type === 'end-session') {
           // Nobody spoke: back to waiting for the wake phrase, with the microphone left open.
           send({ cmd: 'stop_speaking' });
@@ -198,18 +224,16 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           } catch {
             /* not kept, still used */
           }
-          waiting.current = null;
-          stream.current = null;
-          const id = (streamId.current = ++speechId.current);
-          dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
-          const text = intent === 'normal' ? 'Okay, back to my normal pace.' : intent === 'faster' ? 'Sure, is this better?' : 'Okay, I will slow down.';
-          speakPart(id, text);
-          send({ cmd: 'speak_end', id });
+          askSeq.current++; // a question still waiting to be sent is older than this
+          sayNow(intent === 'normal' ? 'Okay, back to my normal pace.' : intent === 'faster' ? 'Sure, is this better?' : 'Okay, I will slow down.');
         }
         else if (a.type === 'ask') {
           setHeard(a.text);
-          const { challengeId: id } = here.current;
-          waiting.current = { challengeId: id, lastId: '', started: false }; // the last message is noted when the question is really sent
+          const seq = ++askSeq.current;
+          // The challenge and the last message are noted when the question is really sent (a question on the home
+          // screen goes to a new challenge, made only then).
+          waiting.current = { challengeId: here.current.challengeId, lastId: '', started: false, seq };
+          const isCurrent = () => askSeq.current === seq && waiting.current?.seq === seq;
           // Speak the answer as it is written, one reply per id. The stream is created when the question is really
           // sent (below): pieces that arrive before that belong to an older reply and are ignored.
           stream.current = null;
@@ -225,24 +249,30 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
             }
           }, 2500); // only when the answer is really slow (a local model loading): a filler before every answer grates
           // The question goes as you said it. The cut-off reply stays in the conversation, marked as interrupted.
-          ask.current(a.text, () => {
-            // Only now is the conversation as it will be when the answer comes: an older reply that was still being
-            // stored while we waited for the turn must not be mistaken for this answer.
-            const latest = here.current.messages;
-            if (waiting.current) waiting.current = { ...waiting.current, lastId: latest[latest.length - 1]?.id ?? '', started: true };
-            stream.current = new ReplyStream();
-          }).then((ok) => {
-            if (!ok) {
-              waiting.current = null;
-              stream.current = null;
-              dispatchRef.current({ type: 'no-speech' });
+          ask.current(
+            a.text,
+            (challengeId) => {
+              if (!isCurrent()) return false; // a newer question, or you cut in while this one waited: never sent
+              // Only now is the conversation as it will be when the answer comes: an older reply that was still being
+              // stored while we waited for the turn must not be mistaken for this answer. A different challenge (a new
+              // one made from the home screen) has no messages yet that this hook has seen.
+              waiting.current = { challengeId, lastId: lastIdBefore(challengeId, here.current), started: true, seq };
+              stream.current = new ReplyStream();
+              return true;
+            },
+            isCurrent,
+          ).then((ok) => {
+            if (!isCurrent()) return; // a newer question took over: whatever happened to this one is not news
+            if (typeof ok === 'string') sayNow(ok);
+            else if (!ok) {
               notice.current('The question could not be sent. Try again in a moment.');
+              sayNow('I could not send that. The reason is on screen.');
             }
           });
         }
       }
     },
-    [send],
+    [send, sayNow],
   );
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
@@ -395,13 +425,15 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   useEffect(() => {
     const w = waiting.current;
     if (!state.current.voiceOn || w === null) return;
+    // Still waiting for the turn to be free: an older reply must not be taken for the answer. (Nor is the challenge
+    // known yet: a question from the home screen goes to a new one.)
+    if (!w.started) return;
     // You moved to another challenge: that conversation's answer is not the one to speak.
     if (w.challengeId !== challengeId) {
       waiting.current = null;
       dispatchRef.current({ type: 'no-speech' });
       return;
     }
-    if (!w.started) return; // still waiting for the turn to be free: an older reply must not be taken for the answer
     const from = w.lastId ? messages.findIndex((m) => m.id === w.lastId) : -1;
     if (w.lastId && from < 0) return;
     // The answer is the first agent message after the question, not a later tool or agent message.
