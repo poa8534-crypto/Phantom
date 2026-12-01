@@ -237,11 +237,17 @@ fn main() {
         .manage(voice::Voice::default())
         .invoke_handler(tauri::generate_handler![
             call, remote_state, peers, set_sharing, set_remote_terminal, add_host, use_host, forget_host, windows,
-            capture, open_bench, voice::voice_status, voice::voice_send
+            capture, open_bench, voice::voice_status, voice::voice_send, voice::overlay_show, voice::overlay_hide
         ])
         .build(tauri::generate_context!())
         .expect("cannot start the window")
         .run(|app, event| {
+            // The hidden overlay window must not keep the program alive after the main window is closed.
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { .. }, .. } = &event
+                && label == "main"
+            {
+                app.exit(0);
+            }
             if let tauri::RunEvent::Exit = event {
                 // Stops the voice worker, a loaded model and anything else still running.
                 app.state::<voice::Voice>().shutdown();

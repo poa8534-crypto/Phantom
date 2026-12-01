@@ -8,6 +8,7 @@ import '@fontsource/plus-jakarta-sans/600.css';
 import { createRoot } from 'react-dom/client';
 import App from '../App';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { OverlayApp } from '../components/OverlayApp';
 import type { Challenge } from '../types';
 
 const mode = new URLSearchParams(location.search).get('mode') ?? 'chat';
@@ -131,7 +132,16 @@ const challenges = [
 ];
 const workspace = { activeChallengeId: 'c1', challenges };
 
-createRoot(document.getElementById('root')!).render(<ErrorBoundary label="demo"><App demoVoice={demoVoice} /></ErrorBoundary>);
+const qs = new URLSearchParams(location.search);
+if (qs.get('alwayson') === '1') { try { localStorage.setItem('ctfdeck.alwaysOn', '1'); } catch { /* ignore */ } }
+else { try { localStorage.removeItem('ctfdeck.alwaysOn'); } catch { /* ignore */ } }
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary label="demo">{qs.get('view') === 'overlay' ? <OverlayApp /> : <App demoVoice={demoVoice} />}</ErrorBoundary>,
+);
+if (qs.get('view') === 'overlay') {
+  // Pretend the main window sent what to show.
+  setTimeout(() => fire('overlay-state', { state: qs.get('state') ?? 'listening', caption: qs.get('state') === 'thinking' ? 'Thinking…' : 'Listening…', text: qs.get('state') === 'thinking' ? 'where do I start with the image' : undefined }), 400);
+}
 
 // ?tab=Runs opens that tab of the tools panel; ?theme=light switches the theme.
 const params = new URLSearchParams(location.search);

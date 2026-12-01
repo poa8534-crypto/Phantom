@@ -12,12 +12,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
 
 type Reply<T> = Result<T, String>;
 
 /// What the window may tell the worker. Anything else is refused.
-const COMMANDS: [&str; 8] = ["start", "stop", "finish", "discard", "speak", "stop_speaking", "barge_in", "quit"];
+const COMMANDS: [&str; 12] = [
+    "warm", "start", "stop", "arm", "rearm", "disarm", "finish", "discard", "speak", "stop_speaking", "barge_in", "quit",
+];
 /// The longest text sent to be spoken in one command.
 const MAX_SPEECH: usize = 1_500;
 
@@ -170,9 +172,16 @@ pub fn voice_send(window: AppHandle, voice: State<Voice>, command: Value) -> Rep
     }
     // One lock from the check to the write: no second worker, and the command reaches the one that is running.
     let mut guard = lock(&voice.worker);
+    if name == "warm" {
+        // Load the speech models now, so that pressing the microphone later is heard at once. Nothing listens yet.
+        if guard.is_none() {
+            voice.spawn(&window, &mut guard)?;
+        }
+        return Ok(());
+    }
     if guard.is_none() {
         // Only turning voice on starts the worker; anything else has nothing to talk to.
-        if !matches!(name, "start" | "speak") {
+        if !matches!(name, "start" | "speak" | "arm" | "rearm") {
             return Ok(());
         }
         voice.spawn(&window, &mut guard)?;
@@ -180,4 +189,29 @@ pub fn voice_send(window: AppHandle, voice: State<Voice>, command: Value) -> Rep
     let worker = guard.as_mut().ok_or("the voice worker stopped")?;
     writeln!(worker.stdin, "{command}").map_err(|e| format!("the voice worker stopped: {e}"))?;
     worker.stdin.flush().map_err(|e| e.to_string())
+}
+
+/// Show the small floating orb at the bottom middle of the screen, above whatever else is open.
+/// It does not take focus and clicks go through it.
+#[tauri::command]
+pub fn overlay_show(app: AppHandle) -> Reply<()> {
+    let win = app.get_webview_window("overlay").ok_or("there is no overlay window")?;
+    if let (Ok(Some(monitor)), Ok(size)) = (win.primary_monitor(), win.outer_size()) {
+        let screen = monitor.size();
+        let at = monitor.position();
+        let margin = (56.0 * monitor.scale_factor()) as i32;
+        let x = at.x + (screen.width as i32 - size.width as i32) / 2;
+        let y = at.y + screen.height as i32 - size.height as i32 - margin;
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = win.set_ignore_cursor_events(true);
+    win.show().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn overlay_hide(app: AppHandle) -> Reply<()> {
+    match app.get_webview_window("overlay") {
+        Some(win) => win.hide().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
 }

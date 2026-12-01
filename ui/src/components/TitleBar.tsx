@@ -1,4 +1,4 @@
-import { Copy, Minus, PanelLeft, PanelRight, Square, X } from 'lucide-react';
+import { Copy, Mic, MicOff, Minus, PanelLeft, PanelRight, Square, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
@@ -8,6 +8,11 @@ interface TitleBarProps {
   studioOpen: boolean;
   onToggleSidebar: () => void;
   onToggleStudio: () => void;
+  /** Always listening for the wake phrase. The microphone is open while this is on, so it is shown. */
+  alwaysOn?: boolean;
+  wakePhrase?: string | null;
+  mic?: string;
+  onToggleAlwaysOn?: () => void;
 }
 
 /** Runs a window action. Outside the desktop app (a browser) there is no window to act on. */
@@ -23,7 +28,7 @@ function win(action: (w: ReturnType<typeof getCurrentWindow>) => Promise<unknown
  * The window's own title bar. Drag it to move the window, double-click to
  * maximise. The window has no native frame, so this carries the buttons too.
  */
-export function TitleBar({ title, sidebarOpen, studioOpen, onToggleSidebar, onToggleStudio }: TitleBarProps) {
+export function TitleBar({ title, sidebarOpen, studioOpen, onToggleSidebar, onToggleStudio, alwaysOn, wakePhrase, mic, onToggleAlwaysOn }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -83,6 +88,28 @@ export function TitleBar({ title, sidebarOpen, studioOpen, onToggleSidebar, onTo
       </div>
 
       <div className="pr-1 flex items-center h-full">
+        {onToggleAlwaysOn && (
+          <button
+            type="button"
+            onClick={onToggleAlwaysOn}
+            aria-pressed={!!alwaysOn}
+            aria-label={alwaysOn ? 'Stop listening for the wake phrase' : 'Listen for the wake phrase'}
+            title={
+              alwaysOn
+                ? `Listening for “${wakePhrase ?? 'hey jarvis'}”${mic ? ` on ${mic}` : ''}. Nothing is recorded until you say it. Click to turn off.`
+                : `Turn on: always listen for “${wakePhrase ?? 'hey jarvis'}”. Nothing is recorded until you say it.`
+            }
+            className={`mr-1 h-7 px-2 rounded-md flex items-center gap-1.5 text-[11.5px] transition ${
+              alwaysOn
+                ? 'text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-white/10'
+            }`}
+          >
+            {alwaysOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+            {alwaysOn ? 'Hey Jarvis' : <span className="hidden md:inline">Hey Jarvis off</span>}
+            {alwaysOn && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
+          </button>
+        )}
         <button
           type="button"
           onClick={onToggleStudio}

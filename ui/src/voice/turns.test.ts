@@ -171,3 +171,43 @@ test('the watchdog ends a wait that never finishes', () => {
   // Voice listens again.
   assert.equal(run([{ type: 'vad', speaking: true, at: 200_000 }], late.state).state.phase, 'hearing');
 });
+
+test('the wake phrase starts a session that ends by itself, and speech keeps it going', () => {
+  const woke = run([{ type: 'wake', at: 1000 }]).state;
+  assert.equal(woke.voiceOn, true);
+  assert.equal(woke.autoEnd, true);
+  assert.equal(woke.phase, 'idle');
+  // Nobody speaks: after the follow-up window the session ends and the interface goes back to waiting.
+  const early = run([{ type: 'tick', at: 1000 + DEFAULT_CONFIG.followUpMs - 1 }], woke);
+  assert.deepEqual(early.actions, []);
+  const late = run([{ type: 'tick', at: 1000 + DEFAULT_CONFIG.followUpMs }], woke);
+  assert.deepEqual(late.actions, [{ type: 'end-session' }]);
+  assert.equal(late.state.voiceOn, false);
+  // Speaking resets the clock.
+  const spoke = run([{ type: 'tick', at: 5000 }, { type: 'vad', speaking: true, at: 6000 }, { type: 'tick', at: 6100 }], woke);
+  assert.equal(spoke.state.phase, 'hearing');
+  assert.deepEqual(spoke.actions, []);
+  assert.equal(spoke.state.idleSince, undefined);
+});
+
+test('a session started by hand never ends by itself', () => {
+  const r = run([on, { type: 'tick', at: 0 }, { type: 'tick', at: 600_000 }]);
+  assert.deepEqual(r.actions, []);
+  assert.equal(r.state.voiceOn, true);
+});
+
+test('the follow-up clock restarts after each answer', () => {
+  const speaking = run([
+    { type: 'wake', at: 0 },
+    { type: 'vad', speaking: true, at: 1000 },
+    { type: 'vad', speaking: false, at: 2000 },
+    { type: 'tick', at: 2400 },
+    { type: 'transcript', text: 'hi', final: true, at: 2600 },
+    { type: 'tts-start', at: 3000 },
+    { type: 'tts-end', at: 5000 },
+    { type: 'tick', at: 5050 }, // idle again: the clock starts here
+  ]);
+  assert.equal(speaking.state.phase, 'idle');
+  assert.deepEqual(run([{ type: 'tick', at: 5050 + DEFAULT_CONFIG.followUpMs - 1 }], speaking.state).actions, []);
+  assert.deepEqual(run([{ type: 'tick', at: 5050 + DEFAULT_CONFIG.followUpMs }], speaking.state).actions, [{ type: 'end-session' }]);
+});

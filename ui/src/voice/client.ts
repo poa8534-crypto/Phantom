@@ -6,7 +6,12 @@ import { listen } from '@tauri-apps/api/event';
 
 /** What the worker reports. */
 export type VoiceEvent =
-  | { event: 'ready'; stt: string; voice: string }
+  | { event: 'ready'; stt: string; voice: string; wake?: string | null; load_ms?: number }
+  /** The wake phrase was heard. */
+  | { event: 'wake'; phrase: string; score: number }
+  | { event: 'mode'; mode: 'wake' | 'talk' }
+  /** The microphone is live. Timings in milliseconds, for finding where the start-up time goes. */
+  | { event: 'listening'; mode?: 'wake' | 'talk'; first_audio_ms: number; pick_ms?: number; profile_switch_ms?: number; setup_ms?: number }
   | { event: 'source'; name: string; description: string }
   | { event: 'vad'; speaking: boolean }
   | { event: 'level'; level: number }
@@ -20,6 +25,10 @@ export type VoiceEvent =
 
 /** What the worker is told. */
 export type VoiceCommand =
+  | { cmd: 'warm' }
+  | { cmd: 'arm' }
+  | { cmd: 'rearm' }
+  | { cmd: 'disarm' }
   | { cmd: 'start' }
   | { cmd: 'stop' }
   | { cmd: 'finish'; turn: number }

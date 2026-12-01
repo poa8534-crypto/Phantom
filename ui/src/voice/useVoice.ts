@@ -49,6 +49,20 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   });
   const [lastMetrics, setLastMetrics] = useState<TurnMetrics | null>(null);
   const [mic, setMic] = useState('');
+  // Always listening for the wake phrase. Nothing is recorded or transcribed until it is heard.
+  const [alwaysOn, setAlwaysOnState] = useState(() => {
+    try {
+      return localStorage.getItem('ctfdeck.alwaysOn') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const alwaysOnRef = useRef(alwaysOn);
+  alwaysOnRef.current = alwaysOn;
+  const [wakePhrase, setWakePhrase] = useState<string | null>(null);
+  const lastTick = useRef(0);
+  // False from pressing the button until the microphone is actually live: speech before that is lost.
+  const [live, setLive] = useState(false);
   const heardSomething = useRef(false);
 
   const state = useRef(turn);
@@ -85,6 +99,13 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         else if (a.type === 'discard-recording') send({ cmd: 'discard' });
         else if (a.type === 'stop-speaking') send({ cmd: 'stop_speaking' });
         else if (a.type === 'gave-up') notice.current('No answer came back in time, so I am listening again.');
+        else if (a.type === 'end-session') {
+          // Nobody spoke: back to waiting for the wake phrase, with the microphone left open.
+          send({ cmd: 'stop_speaking' });
+          send({ cmd: alwaysOnRef.current ? 'rearm' : 'stop' });
+          level.current = 0;
+          waiting.current = null;
+        }
         else if (a.type === 'ask') {
           setHeard(a.text);
           const { challengeId: id, messages: now } = here.current;
@@ -116,8 +137,27 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         case 'source':
           setMic(e.description);
           break;
+        case 'listening':
+          setLive(true);
+          break;
+        case 'ready':
+          setWakePhrase(e.wake ?? null);
+          break;
+        case 'wake':
+          // Heard "hey jarvis": a conversation starts, as if the microphone button had been pressed.
+          setHeard('');
+          setLive(true);
+          waiting.current = null;
+          heardSomething.current = true;
+          d({ type: 'wake', at });
+          break;
         case 'level':
           if (e.level > 0.15) heardSomething.current = true;
+          // The microphone's own pace is a steadier clock than a timer: browsers slow timers in a window that is not in front.
+          if (state.current.voiceOn && at - lastTick.current >= 40) {
+            lastTick.current = at;
+            d({ type: 'tick', at });
+          }
           if (state.current.phase !== 'speaking') level.current = e.level;
           break;
         case 'speech_level':
@@ -141,12 +181,14 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         case 'mic_lost':
           state.current = initialTurn();
           setTurn(state.current);
+          setLive(false);
           level.current = 0;
           notice.current('The microphone stopped (the headset may have disconnected). Voice is off.');
           break;
         case 'exited':
           state.current = initialTurn();
           setTurn(state.current);
+          setLive(false);
           notice.current('The voice worker stopped.');
           break;
       }
@@ -155,6 +197,20 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       stop.then((f) => f());
     };
   }, [level]);
+
+  // Load the speech models as the app opens, so the first press of the microphone is heard at once.
+  useEffect(() => {
+    voiceApi
+      .status()
+      .then((s) => {
+        if (!s.available) return;
+        // Left on last time: listen for the wake phrase as soon as the app opens.
+        return voiceApi.send({ cmd: alwaysOnRef.current ? 'arm' : 'warm' });
+      })
+      .catch(() => {
+        /* not the desktop app, or voice is not installed: nothing to warm */
+      });
+  }, []);
 
   // The turn timer: decides when you have finished speaking, and when you interrupt.
   useEffect(() => {
@@ -213,6 +269,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     }
     state.current = step(initialTurn(), { type: 'voice-on' }).state;
     setTurn(state.current);
+    setLive(false);
     setHeard('');
     waiting.current = null;
     heardSomething.current = false;
@@ -229,12 +286,42 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
 
   const stop = useCallback(() => {
     send({ cmd: 'stop_speaking' });
-    send({ cmd: 'stop' });
+    // With always-on listening the microphone stays open and goes back to waiting for the wake phrase.
+    send({ cmd: alwaysOnRef.current ? 'rearm' : 'stop' });
     state.current = step(state.current, { type: 'voice-off' }).state;
     setTurn(state.current);
+    setLive(false);
     waiting.current = null;
     level.current = 0;
   }, [level, send]);
+
+  const setAlwaysOn = useCallback(
+    async (on: boolean) => {
+      if (on) {
+        try {
+          const status = await voiceApi.status();
+          if (!status.available) {
+            notice.current(`Voice is not ready: ${status.reason ?? 'unknown reason'}.`);
+            return;
+          }
+        } catch (e) {
+          notice.current(`Always-on listening is only available in the desktop app. ${e}`);
+          return;
+        }
+      }
+      setAlwaysOnState(on);
+      alwaysOnRef.current = on;
+      try {
+        localStorage.setItem('ctfdeck.alwaysOn', on ? '1' : '0');
+      } catch {
+        /* storage unavailable */
+      }
+      if (on) send({ cmd: 'arm' });
+      // Turning it off in the middle of a conversation lets that conversation finish; the microphone closes at its end.
+      else if (!state.current.voiceOn) send({ cmd: 'disarm' });
+    },
+    [send],
+  );
 
   const setBargeIn = useCallback(
     (on: boolean) => {
@@ -252,10 +339,15 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   return {
     voiceOn: turn.voiceOn,
     phase: turn.phase,
-    orbState: orbFor(turn.phase),
-    caption: CAPTIONS[turn.phase],
+    // Until the microphone is live, say so: it is not listening yet, and nothing said now is heard.
+    orbState: turn.voiceOn && !live ? ('connecting' as const) : orbFor(turn.phase),
+    caption: turn.voiceOn && !live ? 'Getting ready… wait a moment' : CAPTIONS[turn.phase],
+    live,
     heard,
     mic,
+    alwaysOn,
+    setAlwaysOn,
+    wakePhrase,
     metrics: lastMetrics,
     bargeIn,
     setBargeIn,

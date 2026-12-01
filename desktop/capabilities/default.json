@@ -1,8 +1,9 @@
 {
   "identifier": "default",
-  "description": "What the main window may use: events, the file picker, and its own title bar (drag, minimize, maximize, close).",
+  "description": "What the windows may use: events, the file picker, and the main window's own title bar. The overlay only listens.",
   "windows": [
-    "main"
+    "main",
+    "overlay"
   ],
   "permissions": [
     "core:default",

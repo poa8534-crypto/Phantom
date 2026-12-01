@@ -7,6 +7,7 @@ import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { VoiceStage, type StageTask } from './components/VoiceStage';
 import { useVoice } from './voice/useVoice';
+import { useOverlay } from './voice/overlay';
 import type { VoiceOrbState } from './orb/VoiceOrb';
 import { ResizeHandle, usePersistentFlag, usePersistentNumber } from './layout';
 import { BackendStatusModal } from './components/modals/BackendStatusModal';
@@ -230,6 +231,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     level: stageLevel,
   });
   const voiceOn = voice.voiceOn || (demoVoice?.on ?? false);
+  // While you talk with the assistant and this window is not in front, the orb floats at the bottom of the screen.
+  useOverlay(voice.voiceOn, { state: voice.orbState, caption: voice.caption, text: voice.heard || undefined });
 
   /** Anything that runs tools: show the terminal, live output and Stop. */
   const runTool = async (action: () => Promise<Challenge>, done: string, inline = false) => {
@@ -439,6 +442,10 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         studioOpen={studioOpen && !home}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleStudio={() => setStudioOpen((v) => !v)}
+        alwaysOn={voice.alwaysOn}
+        wakePhrase={voice.wakePhrase}
+        mic={voice.mic}
+        onToggleAlwaysOn={() => voice.setAlwaysOn(!voice.alwaysOn)}
       />
 
       <div className="flex-1 min-h-0 flex">

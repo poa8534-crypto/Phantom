@@ -25,11 +25,13 @@ export interface TurnConfig {
   maxUtteranceMs: number;
   /** Waiting this long for a transcript or an answer gives up, so voice never stays deaf. */
   maxWaitMs: number;
+  /** After a wake-up, this long without anyone speaking ends the session and goes back to waiting for the phrase. */
+  followUpMs: number;
   /** Speech this long while the assistant talks interrupts it. */
   bargeInMs: number;
 }
 
-export const DEFAULT_CONFIG: TurnConfig = { minSilenceMs: 300, minSpeechMs: 250, maxUtteranceMs: 30_000, maxWaitMs: 90_000, bargeInMs: 200 };
+export const DEFAULT_CONFIG: TurnConfig = { minSilenceMs: 300, minSpeechMs: 250, maxUtteranceMs: 30_000, maxWaitMs: 90_000, followUpMs: 8_000, bargeInMs: 200 };
 
 export interface TurnMetrics {
   /** Speech stopped until the transcript was ready. */
@@ -60,10 +62,15 @@ export interface TurnState {
   questionPending: boolean;
   /** When the wait for a transcript or an answer began, for the watchdog. */
   waitingSince?: number;
+  /** The session began with the wake phrase, so it ends by itself when nobody speaks. */
+  autoEnd: boolean;
+  idleSince?: number;
 }
 
 export type TurnEvent =
   | { type: 'voice-on' }
+  /** The wake phrase was heard. */
+  | { type: 'wake'; at: number }
   | { type: 'voice-off' }
   | { type: 'vad'; speaking: boolean; at: number }
   | { type: 'tick'; at: number }
@@ -83,9 +90,10 @@ export type TurnAction =
   | { type: 'discard-recording' } // it was noise
   | { type: 'stop-speaking' } // you interrupted
   | { type: 'ask'; text: string } // send this to the model
-  | { type: 'gave-up' }; // nothing came back in time: the interface should say so
+  | { type: 'gave-up' } // nothing came back in time: the interface should say so
+  | { type: 'end-session' }; // nobody spoke for a while: back to waiting for the wake phrase
 
-export const initialTurn = (): TurnState => ({ phase: 'idle', voiceOn: false, metrics: {}, transcript: '', tasks: 0, questionPending: false });
+export const initialTurn = (): TurnState => ({ phase: 'idle', voiceOn: false, metrics: {}, transcript: '', tasks: 0, questionPending: false, autoEnd: false });
 
 const settle = (s: TurnState): TurnState => ({
   ...s,
@@ -101,6 +109,9 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
   switch (ev.type) {
     case 'voice-on':
       s = { ...initialTurn(), voiceOn: true };
+      break;
+    case 'wake':
+      s = { ...initialTurn(), voiceOn: true, autoEnd: true, idleSince: ev.at };
       break;
     case 'voice-off':
       s = initialTurn();
@@ -133,6 +144,19 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
       break;
     }
     case 'tick': {
+      // A session that began with the wake phrase ends by itself when nobody speaks for a while.
+      if (s.autoEnd) {
+        if (s.phase === 'idle') {
+          const since = s.idleSince ?? ev.at;
+          if (ev.at - since >= cfg.followUpMs) {
+            actions.push({ type: 'end-session' });
+            return { state: initialTurn(), actions };
+          }
+          s = { ...s, idleSince: since };
+        } else if (s.idleSince !== undefined) {
+          s = { ...s, idleSince: undefined };
+        }
+      }
       // The voice detector only reports changes, so a sustained interruption is noticed here, by the clock.
       if (s.phase === 'speaking' && s.interruptingSince !== undefined && ev.at - s.interruptingSince >= cfg.bargeInMs) {
         actions.push({ type: 'stop-speaking' });

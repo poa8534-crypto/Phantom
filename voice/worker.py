@@ -59,6 +59,7 @@ STT_MODEL = os.environ.get("CTFDECK_STT_MODEL", "small.en")
 VOICE = os.environ.get("CTFDECK_VOICE", "en_US-lessac-medium")  # the Piper voice, used as the fallback
 TTS_ENGINE = os.environ.get("CTFDECK_TTS", "kokoro")  # "kokoro" or "piper"
 KOKORO_VOICE = os.environ.get("CTFDECK_KOKORO_VOICE", "af_bella")
+CHIME = os.environ.get("CTFDECK_CHIME", "1") != "0"  # a soft tone when the microphone goes live
 
 RATE = 16_000
 FRAME = 512  # 32 ms: what the voice activity model takes
@@ -78,6 +79,7 @@ PROMPT = (
 # "okay" and "thanks" are real answers, so they are not in this list.
 HALLUCINATIONS = {"you", "thank you", "thanks for watching"}
 
+_START = time.monotonic()  # for the start-up timings
 _out_lock = threading.Lock()
 
 # Headsets switched to call mode, so they can always be put back, whatever ends the worker.
@@ -185,7 +187,7 @@ class Recogniser:
             initial_prompt=PROMPT,
             no_speech_threshold=0.6,
         )
-        text = " ".join(s.text.strip() for s in segments).strip()
+        text = WAKE_PREFIX.sub("", " ".join(s.text.strip() for s in segments).strip()).strip()
         # A short clip of nothing often comes back as "you" or "thank you".
         if audio.size < RATE * 1.5 and re.sub(r"[^\w ]", "", text).strip().lower() in HALLUCINATIONS:
             return ""
@@ -256,7 +258,7 @@ class Speaker:
         self.player: subprocess.Popen | None = None
         self.latest = 0  # the newest speech id seen
         self.floor = 0  # ids at or below this were stopped and must not play
-        self.target: str | None = None  # a specific output, such as the headset; None means the default
+        self.address: str | None = None  # the headset to speak through, when that is what is listening
         self.lock = threading.Lock()
         threading.Thread(target=self._run, name="speaker", daemon=True).start()
 
@@ -283,6 +285,21 @@ class Speaker:
     def busy(self) -> bool:
         return self.active or not self.queue.empty()
 
+    def chime(self) -> None:
+        """A short soft two-note tone: the microphone is live, you can speak."""
+        rate = 16_000
+        t = np.arange(int(rate * 0.09)) / rate
+        fade = np.minimum(1.0, np.minimum(t, t[::-1]) / 0.015)
+        tone = np.concatenate([np.sin(2 * np.pi * 660 * t) * fade, np.sin(2 * np.pi * 880 * t) * fade]) * 0.18
+        target = pick_sink(self.address)
+        try:
+            p = subprocess.Popen(["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(rate), "--channels", "1", "--format", "s16", "-"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            p.stdin.write((tone * 32767).astype(np.int16).tobytes())
+            p.stdin.close()
+            p.wait(timeout=5)
+        except Exception:  # noqa: BLE001 - a missing chime is not worth an error
+            pass
+
     def _run(self) -> None:
         while True:
             item = self.queue.get()
@@ -304,9 +321,10 @@ class Speaker:
 
     def _play(self, text: str) -> bool:
         """Play one text. Returns False if it was cut off."""
+        target = pick_sink(self.address)  # looked up each time: a headset's nodes are rebuilt when it changes mode
         with self.lock:
             self.player = subprocess.Popen(
-                ["pw-play", "--raw", *(["--target", self.target] if self.target else []), "--rate", str(self.rate), "--channels", "1", "--format", "s16", "--latency", "60ms", "-"],
+                ["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(self.rate), "--channels", "1", "--format", "s16", "--latency", "60ms", "-"],
                 stdin=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
@@ -399,18 +417,24 @@ def bt_device(address: str) -> tuple[int, str, dict[str, int]] | None:
     return None
 
 
-def bt_set_profile(address: str, wanted: tuple[str, ...]) -> str | None:
-    """Switch a headset to the first available profile in `wanted`. Returns the one now active."""
+def bt_switch(address: str, wanted: tuple[str, ...]) -> tuple[str | None, bool]:
+    """Switch a headset to the first available profile in `wanted`. Returns (the one now active, whether it changed)."""
     dev = bt_device(address)
     if not dev:
-        return None
+        return None, False
     dev_id, active, profiles = dev
     for name in wanted:
         if name in profiles:
-            if active != name:
-                subprocess.run(["wpctl", "set-profile", str(dev_id), str(profiles[name])], capture_output=True, timeout=5)
-            return name
-    return None
+            if active == name:
+                return name, False
+            subprocess.run(["wpctl", "set-profile", str(dev_id), str(profiles[name])], capture_output=True, timeout=5)
+            return name, True
+    return None, False
+
+
+def bt_set_profile(address: str, wanted: tuple[str, ...]) -> str | None:
+    """Like bt_switch, for callers that only need the name."""
+    return bt_switch(address, wanted)[0]
 
 
 def pick_sink(address: str | None) -> str | None:
@@ -423,6 +447,26 @@ def pick_sink(address: str | None) -> str | None:
         if props.get("media.class") == "Audio/Sink" and bt_address(name) == address:
             return name
     return None
+
+
+def read_audio(proc: subprocess.Popen, n: int, timeout: float = 2.0) -> bytes:
+    """Read exactly n bytes from a recorder, or fewer if it ends or stops delivering for `timeout` seconds.
+
+    A plain read has no time limit: a headset whose stream stalls would leave the listener waiting forever.
+    """
+    import select
+
+    got = b""
+    fd = proc.stdout.fileno()
+    while len(got) < n:
+        ready, _, _ = select.select([fd], [], [], timeout)
+        if not ready:
+            return got  # nothing for `timeout` seconds
+        chunk = os.read(fd, n - len(got))
+        if not chunk:
+            return got  # the recorder ended
+        got += chunk
+    return got
 
 
 def restore_headsets() -> None:
@@ -469,25 +513,83 @@ class Utterance:
         return len(self.frames) * FRAME / RATE
 
 
+class WakeWord:
+    """The wake phrase, heard by a tiny model that runs on the live stream and nothing else.
+
+    openWakeWord's "hey jarvis" (Apache-2.0 code; the model is licensed for non-commercial use).
+    While only this runs, nothing is recorded, kept or transcribed: audio goes through the model
+    and is dropped. "Hey Siri" is Apple's phrase and there is no open model for it.
+    """
+
+    phrase = "hey jarvis"
+    CHUNK = 1280  # 80 ms at 16 kHz: what the model takes at a time
+    THRESHOLD = float(os.environ.get("CTFDECK_WAKE_THRESHOLD", "0.6"))
+    HITS = 2  # chunks in a row above the threshold: one blip is not a call
+
+    def __init__(self) -> None:
+        import warnings
+
+        warnings.filterwarnings("ignore")  # onnxruntime warns that there is no GPU provider
+        import openwakeword
+        from openwakeword.model import Model
+
+        path = Path(openwakeword.__file__).parent / "resources" / "models" / "hey_jarvis_v0.1.onnx"
+        self.model = Model(wakeword_model_paths=[str(path)])
+        self.buf = np.zeros(0, dtype=np.int16)
+        self.hits = 0
+
+    def reset(self) -> None:
+        self.buf = np.zeros(0, dtype=np.int16)
+        self.hits = 0
+        try:
+            self.model.reset()
+        except Exception:  # noqa: BLE001 - older versions have no reset
+            pass
+
+    def feed(self, frame: np.ndarray) -> float | None:
+        """Hand over audio. Returns the score when the phrase was just heard."""
+        self.buf = np.concatenate([self.buf, (np.clip(frame, -1.0, 1.0) * 32767).astype(np.int16)])
+        found = None
+        while len(self.buf) >= self.CHUNK:
+            chunk, self.buf = self.buf[: self.CHUNK], self.buf[self.CHUNK :]
+            score = max(self.model.predict(chunk).values())
+            self.hits = self.hits + 1 if score >= self.THRESHOLD else 0
+            if self.hits >= self.HITS:
+                found, self.hits = float(score), 0
+        return found
+
+
+# A leading wake phrase is not part of the question.
+WAKE_PREFIX = re.compile(r"^\s*(?:hey|hi|ok|okay)?[\s,.!?]*jarvis[\s,.!?:;-]*", re.IGNORECASE)
+
+
 class Listener:
     """Reads the microphone, finds speech, and keeps the recording of the current turn."""
 
-    def __init__(self, vad: StreamVAD, recogniser: Recogniser, speaker: Speaker | None) -> None:
-        self.vad, self.rec, self.speaker = vad, recogniser, speaker
+    def __init__(self, vad: StreamVAD, recogniser: Recogniser, speaker: Speaker | None, wake: WakeWord | None = None) -> None:
+        self.vad, self.rec, self.speaker, self.wake = vad, recogniser, speaker, wake
+        self.mode = "talk"  # "wake": only the wake phrase is listened for; "talk": a conversation
         self.proc: subprocess.Popen | None = None
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.reset_gate = threading.Event()
         self.barge_in = False
         self.source: str | None = None
+        self.skip_frames = 0  # frames to drop at the start (the pop after a headset changes mode)
         self.lock = threading.Lock()
         self.utt = Utterance()
 
-    def start(self) -> None:
+    def start(self, mode: str = "talk") -> None:
         if self.thread and self.thread.is_alive():
+            # The microphone is already open: only change what is listened for. No restart, no delay.
+            self.set_mode(mode)
             return
+        self.mode = mode
+        t0 = time.monotonic()
+        timing: dict[str, int] = {}
         # Look again each time: a headset may have connected since the last time.
         picked = pick_source()
+        timing["pick_ms"] = int((time.monotonic() - t0) * 1000)
         if not picked:
             emit(event="error", message="no microphone found")
             return
@@ -499,17 +601,18 @@ class Listener:
             dev = bt_device(address)
             if dev and dev[1] and not dev[1].startswith("headset"):
                 _RESTORE[address] = dev[1]
-            now = bt_set_profile(address, ("headset-head-unit", "headset-head-unit-cvsd"))
+            t1 = time.monotonic()
+            now, changed = bt_switch(address, ("headset-head-unit", "headset-head-unit-cvsd"))
+            timing["profile_switch_ms"] = int((time.monotonic() - t1) * 1000)
             if now:
-                time.sleep(1.0)  # the headset's nodes are rebuilt when the profile changes
-                picked2 = pick_source()
-                if picked2 and bt_address(picked2[0]) == address:
-                    self.source = picked2[0]
+                # Measured: audio flows about 0.2 s after the switch, at a steady pace. It starts with a loud pop,
+                # so the first 0.3 s are dropped. When the headset was already in call mode nothing is dropped.
+                self.skip_frames = 10 if changed else 0
                 label = f"{label} (call mode)"
             if self.speaker is not None:
-                self.speaker.target = pick_sink(address)
+                self.speaker.address = address
         elif self.speaker is not None:
-            self.speaker.target = None
+            self.speaker.address = None
         emit(event="source", name=self.source, description=label)
         self.stop_flag.clear()
         self.reset_gate.set()
@@ -521,8 +624,22 @@ class Listener:
             stderr=subprocess.DEVNULL,
         )
         self.proc = proc
-        self.thread = threading.Thread(target=self._run, args=(proc,), name="listener", daemon=True)
+        timing["setup_ms"] = int((time.monotonic() - t0) * 1000)
+        self.thread = threading.Thread(target=self._run, args=(proc, t0, timing), name="listener", daemon=True)
         self.thread.start()
+
+    def set_mode(self, mode: str) -> None:
+        """Switch between waiting for the wake phrase and a conversation, with the microphone left open."""
+        if mode == "wake" and self.wake is None:
+            emit(event="error", message="the wake word engine is not installed")
+            return
+        with self.lock:
+            self.utt.take()
+        self.mode = mode
+        self.reset_gate.set()
+        if mode == "wake" and self.wake is not None:
+            self.wake.reset()
+        emit(event="mode", mode=mode)
 
     def stop(self) -> None:
         self.stop_flag.set()
@@ -553,23 +670,41 @@ class Listener:
             text = ""
         emit(event="transcript", text=text, final=True, turn=turn, ms=int((time.monotonic() - started) * 1000))
 
-    def _run(self, proc: subprocess.Popen) -> None:
+    def _run(self, proc: subprocess.Popen, t0: float = 0.0, timing: dict | None = None) -> None:
         self.vad.reset()
         gate = Gate()
         count = 0
         want = FRAME * 2
         try:
+            stalled = 0
             while not self.stop_flag.is_set():
-                raw = proc.stdout.read(want)
+                raw = read_audio(proc, want)
                 if len(raw) < want:
+                    if proc.poll() is None and not self.stop_flag.is_set() and not raw:
+                        # Alive but silent: the headset's stream stopped. Give it a moment, then say so.
+                        stalled += 1
+                        if stalled < 2:
+                            continue
+                        emit(event="error", message="the microphone stopped delivering audio")
                     break
+                stalled = 0
+                if self.skip_frames > 0:
+                    self.skip_frames -= 1
+                    continue
+                if count == 0:
+                    # The microphone is live: from here on, what you say is heard.
+                    info = dict(timing or {})
+                    info["first_audio_ms"] = int((time.monotonic() - t0) * 1000) if t0 else 0
+                    emit(event="listening", mode=self.mode, **info)
+                    if self.speaker is not None and CHIME and self.mode == "talk":
+                        threading.Thread(target=self.speaker.chime, daemon=True).start()
                 if self.reset_gate.is_set():
                     self.reset_gate.clear()
                     gate = Gate()
                     self.vad.reset()
                 frame = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
                 count += 1
-                if count % 2 == 0:  # about 15 a second is plenty for the orb
+                if count % 2 == 0 and self.mode == "talk":  # about 15 a second is plenty for the orb
                     emit(event="level", level=round(level_of(frame), 3))
 
                 speaking_now = self.speaker is not None and (
@@ -580,6 +715,28 @@ class Listener:
                     gate = Gate()
                     with self.lock:
                         self.utt.pre.clear()
+                    continue
+
+                if self.mode == "wake" and self.wake is not None:
+                    # Armed: only the wake phrase is listened for. Nothing is recorded or transcribed.
+                    with self.lock:
+                        self.utt.pre.append(frame)  # a moment of history, so the first words after the phrase are not clipped
+                    if speaking_now:
+                        self.wake.reset()
+                        continue
+                    score = self.wake.feed(frame)
+                    if score is not None:
+                        with self.lock:
+                            self.utt.frames, self.utt.recording = [], False
+                            keep = list(self.utt.pre)[-3:]  # not the tail of the phrase itself
+                            self.utt.pre.clear()
+                            self.utt.pre.extend(keep)
+                        self.mode = "talk"
+                        gate = Gate()
+                        self.vad.reset()
+                        emit(event="wake", phrase=self.wake.phrase, score=round(score, 2))
+                        if self.speaker is not None and CHIME:
+                            threading.Thread(target=self.speaker.chime, daemon=True).start()
                     continue
 
                 p = self.vad.prob(frame)
@@ -620,7 +777,13 @@ def serve() -> None:
     except Exception as e:  # noqa: BLE001
         emit(event="error", message=f"could not load the speech models: {e}")
         sys.exit(2)
-    listener = Listener(vad, rec, speaker)
+    wake: WakeWord | None
+    try:
+        wake = WakeWord()
+    except Exception as e:  # noqa: BLE001 - voice still works without the wake phrase
+        wake = None
+        emit(event="error", message=f"the wake word engine could not be loaded ({e}); the microphone button still works")
+    listener = Listener(vad, rec, speaker, wake)
     # The first run of each model is slow. Pay for it now, before "ready", not during the first question.
     try:
         rec.transcribe(np.zeros(RATE, dtype=np.float32))
@@ -631,7 +794,7 @@ def serve() -> None:
     atexit.register(restore_headsets)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(0))
-    emit(event="ready", stt=STT_MODEL, voice=f"{speaker.engine.name}:{speaker.engine.label}")
+    emit(event="ready", stt=STT_MODEL, voice=f"{speaker.engine.name}:{speaker.engine.label}", wake=wake.phrase if wake else None, load_ms=int((time.monotonic() - _START) * 1000))
 
     for line in sys.stdin:
         line = line.strip()
@@ -641,7 +804,11 @@ def serve() -> None:
             msg = json.loads(line)
             cmd = msg.get("cmd")
             if cmd == "start":
-                listener.start()
+                listener.start("talk")
+            elif cmd in ("arm", "rearm"):
+                listener.start("wake")
+            elif cmd == "disarm":
+                listener.stop()
             elif cmd == "stop":
                 listener.stop()
             elif cmd == "finish":
@@ -703,6 +870,27 @@ def selftest() -> int:
     low = text.lower()
     check("speech to text", all(w in low for w in ("binwalk", "zip")), f"-> {text!r} ({took:.1f}s)")
     check("silence is not invented into words", rec.transcribe(np.zeros(RATE * 2, dtype=np.float32)) == "")
+    # The wake phrase: it must fire on "hey jarvis" and stay quiet on ordinary speech.
+    try:
+        ww = WakeWord()
+
+        def wake_score(text: str) -> float:
+            speech = np.concatenate(list(speaker.engine.synth(text))).astype(np.float32)
+            a16 = np.interp(np.linspace(0, len(speech), int(len(speech) * RATE / speaker.rate), endpoint=False), np.arange(len(speech)), speech)
+            audio16 = np.concatenate([np.zeros(RATE), a16, np.zeros(RATE)]).astype(np.float32)
+            ww.reset()
+            best = 0.0
+            for i in range(0, len(audio16) - FRAME + 1, FRAME):
+                got = ww.feed(audio16[i : i + FRAME])
+                best = max(best, got or 0.0)
+            return best
+
+        check("wake phrase: 'hey jarvis' is heard", wake_score("Hey Jarvis, where do I start?") >= WakeWord.THRESHOLD)
+        check("wake phrase: ordinary speech is not", wake_score("Run binwalk on the file and look for a hidden zip archive.") == 0.0)
+    except Exception as e:  # noqa: BLE001
+        check("wake phrase engine loads", False, f"({e})")
+    check("a leading 'hey jarvis' is not part of the question", WAKE_PREFIX.sub("", "Hey Jarvis, where do I start?") == "where do I start?" and WAKE_PREFIX.sub("", "Jarvis. Run it") == "Run it" and WAKE_PREFIX.sub("", "Tell Jarvis hi") == "Tell Jarvis hi")
+
     # A broken Kokoro must fall back to Piper, never to silence.
     real = KokoroEngine.__init__
     KokoroEngine.__init__ = lambda self: (_ for _ in ()).throw(RuntimeError("model missing"))  # type: ignore[method-assign]
