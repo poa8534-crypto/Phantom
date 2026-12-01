@@ -58,8 +58,8 @@ const NOTE_LIMIT: usize = 500;
 pub fn context(store: &Store, challenge: &Challenge, budget: usize) -> Result<String> {
     let mut out = format!(
         "# Challenge: {}\nCategory: {}\n{}\n",
-        challenge.name,
-        if challenge.category.is_empty() { "unknown" } else { &challenge.category },
+        shorten(&challenge.name, 200),
+        if challenge.category.is_empty() { "unknown".to_string() } else { shorten(&challenge.category, 60) },
         shorten(&challenge.statement, STATEMENT_LIMIT.min(budget / 3)),
     );
 
@@ -174,5 +174,53 @@ mod tests {
         let text = context(&s, &c, 30_000).unwrap();
         assert!(text.len() <= 31_000, "{}", text.len());
         assert!(text.contains("$ cmd39") && !text.contains("$ cmd0\n"));
+    }
+
+    fn filled(statement: &str, name: &str, count: usize) -> (Store, Challenge) {
+        let s = Store::in_memory().unwrap();
+        let c = s.save_challenge(name, "forensics", statement).unwrap();
+        for i in 0..count {
+            s.add_note(c.id, &format!("note {i} {}", "n".repeat(200))).unwrap();
+            s.add_message(c.id, "student", "claude", &format!("message {i} {}", "m".repeat(200))).unwrap();
+            s.add_flag(c.id, &format!("flag{{{i}}}"), "strings").unwrap();
+        }
+        (s, c)
+    }
+
+    #[test]
+    fn context_never_panics_on_tiny_budgets() {
+        let (s, c) = filled("statement", "name", 50);
+        for budget in [0, 1, 2, 3, 10, 100, 500] {
+            let _ = context(&s, &c, budget).unwrap();
+        }
+    }
+
+    #[test]
+    fn context_survives_huge_and_odd_text() {
+        // A 1 MB statement, and one made only of multi-byte characters.
+        for statement in ["x".repeat(1_000_000), "\u{1F600}".repeat(200_000), "\0\r\n\t".repeat(100_000)] {
+            let (s, c) = filled(&statement, "t", 5);
+            for budget in [2_000, 30_000] {
+                let text = context(&s, &c, budget).unwrap();
+                assert!(text.len() <= budget + 1_000, "budget {budget}: {}", text.len());
+            }
+        }
+    }
+
+    #[test]
+    fn context_stays_bounded_with_thousands_of_messages_and_flags() {
+        let (s, c) = filled("statement", "many", 3_000);
+        let text = context(&s, &c, 20_000).unwrap();
+        assert!(text.len() <= 21_000, "{}", text.len());
+        // The newest flag is kept; the oldest may be dropped.
+        assert!(text.contains("flag{2999}"));
+    }
+
+    #[test]
+    fn a_huge_challenge_name_or_target_cannot_blow_the_budget() {
+        let s = Store::in_memory().unwrap();
+        let c = s.save_challenge(&"N".repeat(500_000), "web", "statement").unwrap();
+        let text = context(&s, &c, 10_000).unwrap();
+        assert!(text.len() <= 11_000, "{}", text.len());
     }
 }

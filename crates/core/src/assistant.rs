@@ -27,7 +27,8 @@ impl Proposal {
 
 impl Proposal {
     /// Why this one deserves a second look: some programs run other programs,
-    /// so the line can do much more than its first word suggests.
+    /// so the line can do much more than its first word suggests, and some
+    /// can destroy data or hurt a system. Approval stays the real check.
     pub fn warning(&self) -> Option<&'static str> {
         let name = self.program.rsplit('/').next().unwrap_or(&self.program);
         let runs_code = ["sh", "bash", "zsh", "dash", "env", "nice", "nohup", "timeout", "setsid",
@@ -35,7 +36,27 @@ impl Proposal {
             .contains(&name)
             || name.starts_with("python")
             || (name == "find" && self.args.iter().any(|a| a.starts_with("-exec") || a.starts_with("-ok")));
-        runs_code.then_some("This runs other commands or code. Read every argument.")
+        if runs_code {
+            return Some("This runs other commands or code. Read every argument.");
+        }
+        let recursive = self.args.iter().any(|a| {
+            a == "--recursive" || (a.starts_with('-') && !a.starts_with("--") && a.contains('R'))
+        });
+        let destroys = ["rm", "dd", "mkfs", "shred", "kill", "pkill", "killall", "shutdown", "reboot",
+            "halt", "poweroff", "mv", "truncate", "wipefs", "fdisk", "parted"]
+            .contains(&name)
+            || name.starts_with("mkfs.")
+            || (["chmod", "chown", "chgrp"].contains(&name) && recursive);
+        if destroys {
+            return Some("This can delete data or disrupt the system. Be sure it is what you want.");
+        }
+        if ["hydra", "medusa", "ncrack", "patator"].contains(&name) {
+            return Some("This guesses passwords against a server, which the rules of this app forbid.");
+        }
+        let unexpanded = self.args.iter().any(|a| {
+            a.contains('*') || a.contains('?') || a.starts_with('~') || a.contains('$')
+        });
+        unexpanded.then_some("Nothing runs through a shell, so `*`, `?`, `~` and `$VAR` are not expanded.")
     }
 }
 
@@ -55,17 +76,57 @@ pub fn proposal(reply: &str) -> Option<Result<Proposal, String>> {
     let [line] = body[..] else {
         return Some(Err("the block must hold exactly one command".into()));
     };
+    if lines.any(|l| l.trim() == "```run") {
+        return Some(Err("the reply holds more than one command; ask for just one".into()));
+    }
     Some(parse(line))
 }
 
+/// Longest command line offered, and most arguments.
+const MAX_LINE: usize = 2_000;
+const MAX_ARGS: usize = 64;
+
+/// A shell character outside single quotes, in a line that is never given to a shell.
+/// Catches `ls;id`, `a&&b`, `$(x)` and backticks, which would otherwise fail later
+/// as "program not found", or mean something the reader did not expect.
+fn shell_syntax(line: &str) -> Option<String> {
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    let chars: Vec<char> = line.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if !single => escaped = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '`' if !single => return Some("`".into()),
+            '$' if !single && chars.get(i + 1) == Some(&'(') => return Some("$(".into()),
+            ';' | '|' | '&' | '<' | '>' if !single && !double => return Some(c.to_string()),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn parse(line: &str) -> Result<Proposal, String> {
+    if line.len() > MAX_LINE {
+        return Err(format!("the command is longer than {MAX_LINE} characters; type it yourself"));
+    }
     // Only plain ASCII: look-alike and invisible characters cannot be shown honestly.
     if !line.chars().all(|c| c == ' ' || c.is_ascii_graphic()) {
         return Err("the command has characters other than plain ASCII; type it yourself".into());
     }
+    if let Some(op) = shell_syntax(line) {
+        return Err(format!("it needs a shell (`{op}`), which is not used; quote it if it is part of an argument"));
+    }
     let mut words = shell_words::split(line).map_err(|e| e.to_string())?;
     if words.is_empty() {
         return Err("the command is empty".into());
+    }
+    if words.len() > MAX_ARGS {
+        return Err(format!("the command has more than {MAX_ARGS} arguments; type it yourself"));
     }
     if let Some(op) = words.iter().find(|w| {
         matches!(w.as_str(), "|" | "||" | "&" | "&&" | ";" | "<" | ">" | ">>" | "2>" | "2>&1")
@@ -104,5 +165,48 @@ mod tests {
         assert!(proposal("```run\nls").unwrap().is_err());
         let wrapped = proposal("```run\nbash -c 'id'\n```").unwrap().unwrap();
         assert!(wrapped.warning().is_some());
+    }
+
+    #[test]
+    fn refuses_shell_syntax_glued_to_words() {
+        for bad in ["ls;id", "a&&b", "echo $(id)", "echo `id`", "cat f>out", "curl http://h/?a=1&b=2",
+            "echo \"$(id)\"", "ls|wc"] {
+            let reply = format!("```run\n{bad}\n```");
+            let err = proposal(&reply).unwrap().unwrap_err();
+            assert!(err.contains("shell"), "{bad:?}: {err}");
+        }
+        // Quoted, these are plain arguments and stay allowed.
+        for good in ["curl 'http://h/?a=1&b=2'", "strings -n 8 'a;b'", "grep '$(x)' f", "echo \"a|b\""] {
+            let reply = format!("```run\n{good}\n```");
+            assert!(proposal(&reply).unwrap().is_ok(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_two_commands_and_runaway_lines() {
+        let two = "```run\nls\n```\nor\n```run\nid\n```";
+        assert!(proposal(two).unwrap().unwrap_err().contains("more than one"));
+        let long = format!("```run\nstrings {}\n```", "a".repeat(2_001));
+        assert!(proposal(&long).unwrap().unwrap_err().contains("longer than"));
+        let many = format!("```run\necho {}\n```", "a ".repeat(70));
+        assert!(proposal(&many).unwrap().unwrap_err().contains("arguments"));
+        // CRLF line endings and trailing spaces still work.
+        assert!(proposal("```run\r\nls -l\r\n```\r\n").unwrap().is_ok());
+    }
+
+    #[test]
+    fn warns_about_dangerous_or_unexpanded_commands() {
+        let w = |line: &str| proposal(&format!("```run\n{line}\n```")).unwrap().unwrap().warning();
+        for risky in ["rm -rf x", "/bin/rm f", "dd if=a of=b", "mkfs.ext4 d", "pkill foo", "chmod -R 777 d",
+            "chown -Rf a d", "mv a b", "shutdown now"] {
+            assert!(w(risky).unwrap().contains("delete"), "{risky}");
+        }
+        assert!(w("hydra -l a -P p host ssh").unwrap().contains("guesses"));
+        assert!(w("ls *.txt").unwrap().contains("not expanded"));
+        assert!(w("cat ~/x").unwrap().contains("not expanded"));
+        assert!(w("bash -c id").unwrap().contains("other commands"));
+        assert!(w("strings -n 8 file").is_none());
+        assert!(w("chmod +x file").is_none());
+        assert!(w("curl -sS -i http://h/").is_none());
     }
 }
