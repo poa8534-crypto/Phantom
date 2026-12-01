@@ -1,0 +1,65 @@
+// What the assistant may say out loud.
+//
+// The assistant's replies are written for the screen: commands, hex dumps,
+// paths, flags. Read aloud they are noise at best and a leak at worst. This is
+// the same idea as the "speech only" wrapper in voice-agent tutorials, which
+// keeps tool results away from the text-to-speech step: only prose is spoken,
+// and anything that belongs on the screen is replaced by a short pointer to it.
+
+/** The longest text spoken for one reply. The rest stays on screen. */
+export const SPEAK_LIMIT = 700;
+
+const FENCE = /```([a-zA-Z]*)[^\n]*\n([\s\S]*?)(```|$)/g;
+const FLAG = /\b[A-Za-z0-9_]{2,32}\{[^{}\n]{1,100}\}/g;
+const URL = /\bhttps?:\/\/[^\s)]+/g;
+// 16 or more hex digits, or a long base64-looking run: never read these out.
+const LONG_VALUE = /(?<![A-Za-z0-9+/_=-])(?:[A-Fa-f0-9]{16,}|[A-Za-z0-9+/_-]{28,}={0,2})(?![A-Za-z0-9+/_-])/g;
+const PATH = /(?:^|\s)(?:\/|~\/|\.\/)[^\s]{12,}/g;
+
+/** Turn a reply written for the screen into text that is fine to speak. */
+export function speakable(reply: string): string {
+  let hasCommand = false;
+  let hasCode = false;
+
+  let text = reply.replace(FENCE, (_all, lang: string) => {
+    if (lang === 'run') hasCommand = true;
+    else hasCode = true;
+    return ' ';
+  });
+
+  text = text
+    // Inline code: short names are fine to say, anything longer stays on screen.
+    .replace(/`([^`\n]+)`/g, (_m, code: string) => (code.length <= 24 && !/\s{2,}|[|><;]/.test(code) ? code : ' something on screen '))
+    .replace(FLAG, ' a flag candidate, it is on screen ')
+    .replace(URL, ' a link ')
+    .replace(PATH, ' a file path ')
+    .replace(LONG_VALUE, ' a long value ')
+    // Markdown furniture.
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '')
+    .replace(/[*_~>|]+/g, ' ')
+    .replace(/\s*\n\s*/g, '. ')
+    .replace(/\s+/g, ' ')
+    .replace(/(?:\.\s*){2,}/g, '. ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .replace(/^[.\s]+/, '')
+    .trim();
+  // Nothing sayable is left (a reply of only whitespace or only code).
+  if (!/[A-Za-z0-9]/.test(text)) text = '';
+
+  if (text.length > SPEAK_LIMIT) {
+    const cut = text.slice(0, SPEAK_LIMIT);
+    const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '));
+    text = (end > SPEAK_LIMIT / 2 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '')) + ' The rest is on screen.';
+  }
+  if (hasCommand) text = `${text} I suggest a command. It is on screen for you to approve.`.trim();
+  else if (hasCode) text = `${text} There is more on screen.`.trim();
+  return text;
+}
+
+/** Sentences, so speech can start before the whole reply is written. */
+export function sentences(text: string): string[] {
+  return (text.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) ?? []).map((s) => s.trim()).filter(Boolean);
+}
