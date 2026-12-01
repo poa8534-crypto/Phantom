@@ -84,7 +84,9 @@ export type TurnEvent =
   | { type: 'tts-start'; at: number }
   | { type: 'tts-end'; at: number }
   /** The worker stopped the assistant because you started talking over it. */
-  | { type: 'interrupted'; at: number };
+  | { type: 'interrupted'; at: number }
+  /** A short acknowledgement ended while the real answer is still being written. */
+  | { type: 'filler-end'; at: number };
 
 /** What the audio side must do as a result of an event. */
 export type TurnAction =
@@ -221,6 +223,10 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
       s = { ...s, phase: 'speaking', metrics: m, interruptingSince: undefined, questionPending: false, waitingSince: undefined };
       break;
     }
+    case 'filler-end':
+      // It said "let me see" and the answer is not here yet: back to waiting for it, not to idle.
+      if (s.phase === 'speaking') s = { ...s, phase: 'thinking', questionPending: true, waitingSince: ev.at, interruptingSince: undefined };
+      break;
     case 'interrupted':
       // You cut in: it has stopped, and you are speaking. Straight to listening, no waiting for it to finish.
       if (s.phase === 'speaking' || s.phase === 'thinking') {

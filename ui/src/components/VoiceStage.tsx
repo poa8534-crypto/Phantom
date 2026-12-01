@@ -2,6 +2,7 @@ import { Square, X } from 'lucide-react';
 import { useEffect, useState, type RefObject } from 'react';
 import { VoiceOrb, type VoiceOrbState } from '../orb/VoiceOrb';
 import type { ThemeMode } from '../types';
+import { TINT, type Mood } from '../voice/mood';
 
 export type StageMode = 'hidden' | 'takeover' | 'dock';
 
@@ -30,6 +31,8 @@ interface VoiceStageProps {
   onBargeIn?: (on: boolean) => void;
   /** The microphone in use, so a wrong one is easy to spot. */
   mic?: string;
+  /** How the last sentence feels: the orb's colour follows it. */
+  mood?: Mood;
 }
 
 const ORB = 320;
@@ -42,7 +45,7 @@ const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
  * blurred background. While agents work, it glides to a card at the side and
  * says what is going on.
  */
-export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn, mic }: VoiceStageProps) {
+export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn, mic, mood = 'calm' }: VoiceStageProps) {
   const [win, setWin] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const onResize = () => setWin({ w: window.innerWidth, h: window.innerHeight });
@@ -101,8 +104,8 @@ export function VoiceStage({ mode, state, caption, level, theme, tasks, transcri
           size={ORB}
           inputLevel={level}
           outputLevel={level}
-          color={dark ? '#6ee7b7' : '#047857'}
-          colorTo={dark ? '#7dd3fc' : '#0369a1'}
+          color={dark ? TINT[mood][0] : '#047857'}
+          colorTo={dark ? TINT[mood][1] : '#0369a1'}
           fadeTo={dark ? '#0a0e0d' : '#f8fafc'}
         />
       </div>

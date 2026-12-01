@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { VoiceOrb } from '../orb/VoiceOrb';
 import type { OverlayState } from '../voice/overlay';
 import type { VoiceEvent } from '../voice/client';
+import { TINT } from '../voice/mood';
 
 /** The floating window: only the orb, on a see-through background. It rises in and fades out. */
 export function OverlayApp() {
@@ -56,8 +57,8 @@ export function OverlayApp() {
           size={260}
           inputLevel={level}
           outputLevel={level}
-          color="#6ee7b7"
-          colorTo="#7dd3fc"
+          color={TINT[st.mood ?? 'calm'][0]}
+          colorTo={TINT[st.mood ?? 'calm'][1]}
           transparent
         />
       </div>

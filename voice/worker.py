@@ -19,7 +19,7 @@ Commands, on stdin:
     {"cmd": "stop"}                   close the microphone
     {"cmd": "finish"}                 the turn is over: transcribe what was recorded
     {"cmd": "discard"}                it was noise: throw the recording away
-    {"cmd": "speak", "text": "...", "id": 7}   one sentence of reply 7; all sentences of a reply share one player
+    {"cmd": "speak", "text": "...", "id": 7, "speed": 1.0}   one sentence of reply 7 (pace 0.8 to 1.25); all sentences of a reply share one player
     {"cmd": "speak_end", "id": 7}             the last sentence of reply 7 has been sent
     {"cmd": "stop_speaking"}
     {"cmd": "barge_in", "on": true}   allow interrupting while it speaks (use headphones)
@@ -221,7 +221,7 @@ class PiperEngine:
         self.rate = int(self.voice.config.sample_rate)
         self.label = VOICE
 
-    def synth(self, text: str):
+    def synth(self, text: str, speed: float = 1.0):
         for chunk in self.voice.synthesize(text):
             yield np.asarray(chunk.audio_float_array, dtype=np.float32)
 
@@ -238,8 +238,8 @@ class KokoroEngine:
         self.model = Kokoro(str(DATA / "kokoro" / "kokoro-v1.0.onnx"), str(DATA / "kokoro" / "voices-v1.0.bin"))
         self.label = KOKORO_VOICE
 
-    def synth(self, text: str):
-        samples, rate = self.model.create(text, voice=KOKORO_VOICE, speed=1.0, lang="en-us")
+    def synth(self, text: str, speed: float = 1.0):
+        samples, rate = self.model.create(text, voice=KOKORO_VOICE, speed=speed, lang="en-us")
         self.rate = int(rate)
         yield np.asarray(samples, dtype=np.float32)
 
@@ -271,7 +271,7 @@ class Speaker:
     def __init__(self) -> None:
         self.engine = load_engine()
         self.rate = int(self.engine.rate)
-        self.queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
+        self.queue: queue.Queue[tuple[int, str, float] | None] = queue.Queue()
         self.cancel = threading.Event()
         self.active = False  # a sentence is being made or played now
         self.ended_at = 0.0
@@ -293,13 +293,13 @@ class Speaker:
 
     # --- what the owner of this object calls -----------------------------------------------------
 
-    def say(self, speech_id: int, text: str) -> None:
+    def say(self, speech_id: int, text: str, speed: float = 1.0) -> None:
         # A sentence of a reply that was already stopped must not start talking again.
         if speech_id <= self.floor:
             return
         self.latest = max(self.latest, speech_id)
         self.cancel.clear()
-        self.queue.put((speech_id, text))
+        self.queue.put((speech_id, text, min(1.25, max(0.8, speed))))
 
     def end(self, speech_id: int) -> None:
         """The last sentence of this reply has been handed over; the player may close when it has played it."""
@@ -405,14 +405,14 @@ class Speaker:
                 continue
             if item is None:
                 return
-            speech_id, text = item
+            speech_id, text, speed = item
             if self.player is not None and self.player_id != speech_id:
                 self._close()  # a new reply: the old player is finished
             self.active = True
             try:
                 if self.player is None:
                     self._open(speech_id)
-                self._play(text)
+                self._play(text, speed)
             except Exception as e:  # noqa: BLE001 - a failed sentence must not end the worker
                 emit(event="error", message=f"speech failed: {e}")
                 self._close(interrupted=True)
@@ -424,7 +424,7 @@ class Speaker:
                 elif self.player is not None and self.player_id in self.finished and self.queue.empty():
                     self._close()
 
-    def _play(self, text: str) -> None:
+    def _play(self, text: str, speed: float = 1.0) -> None:
         """Make one sentence and write it to the player in real time."""
         player = self.player
         step = max(1, self.rate // 40)  # 25 ms
@@ -432,7 +432,7 @@ class Speaker:
         started = time.monotonic()
         played = 0
         total = 0
-        for chunk in self.engine.synth(text):
+        for chunk in self.engine.synth(text, speed):
             pcm_f = np.clip(chunk, -1.0, 1.0)
             total = len(pcm_f)
             self.current_seconds = total / self.rate
@@ -1013,7 +1013,7 @@ def serve() -> None:
             elif cmd == "speak":
                 text = str(msg.get("text", "")).strip()
                 if text:
-                    speaker.say(int(msg.get("id", 0)), text[:1500])
+                    speaker.say(int(msg.get("id", 0)), text[:1500], float(msg.get("speed", 1.0)))
             elif cmd == "speak_end":
                 speaker.end(int(msg.get("id", 0)))
             elif cmd == "stop_speaking":

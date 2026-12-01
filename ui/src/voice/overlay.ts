@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect, useRef, useState } from 'react';
 import type { VoiceOrbState } from '../orb/VoiceOrb';
+import type { Mood } from './mood';
 
 export interface OverlayState {
   state: VoiceOrbState;
@@ -13,6 +14,8 @@ export interface OverlayState {
   text?: string;
   /** False tells the overlay to fade away before its window is hidden. */
   visible?: boolean;
+  /** How the last sentence feels: the orb's colour follows it. */
+  mood?: Mood;
 }
 
 /**
@@ -68,5 +71,5 @@ export function useOverlay(active: boolean, payload: OverlayState) {
 
   useEffect(() => {
     if (show) emit('overlay-state', { ...payload, visible: true }).catch(() => {});
-  }, [payload.state, payload.caption, payload.text]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [payload.state, payload.caption, payload.text, payload.mood]); // eslint-disable-line react-hooks/exhaustive-deps
 }

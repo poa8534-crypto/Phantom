@@ -217,3 +217,20 @@ test('the follow-up clock restarts after each answer', () => {
   assert.deepEqual(run([{ type: 'tick', at: 5050 + DEFAULT_CONFIG.followUpMs - 1 }], speaking.state).actions, []);
   assert.deepEqual(run([{ type: 'tick', at: 5050 + DEFAULT_CONFIG.followUpMs }], speaking.state).actions, [{ type: 'end-session' }]);
 });
+
+test('an acknowledgement that ends before the answer returns to waiting, not to idle', () => {
+  const speaking = run([
+    on,
+    { type: 'vad', speaking: true, at: 0 },
+    { type: 'vad', speaking: false, at: 900 },
+    { type: 'tick', at: 1300 },
+    { type: 'transcript', text: 'hi', final: true, at: 1600 },
+    { type: 'tts-start', at: 2300 }, // "let me see"
+  ]).state;
+  assert.equal(speaking.phase, 'speaking');
+  const waiting = run([{ type: 'filler-end', at: 3000 }], speaking).state;
+  assert.equal(waiting.phase, 'thinking');
+  assert.equal(waiting.questionPending, true);
+  // The wake-up session must not time out while the answer is still being worked out.
+  assert.deepEqual(run([{ type: 'tick', at: 3000 + 20_000 }], waiting).actions.filter((a) => a.type === 'end-session'), []);
+});

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { speakable, sentences } from './speakable';
 import { ReplyStream } from './stream';
+import { ACKNOWLEDGEMENTS, moodOf, SPEED, type Mood } from './mood';
 import { api } from '../api';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
 import { voiceApi, type VoiceCommand, type VoiceEvent } from './client';
@@ -53,6 +54,9 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   });
   const [lastMetrics, setLastMetrics] = useState<TurnMetrics | null>(null);
   const [mic, setMic] = useState('');
+  const [mood, setMood] = useState<Mood>('calm');
+  const ackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ackIndex = useRef(0);
   // Always listening for the wake phrase. Nothing is recorded or transcribed until it is heard.
   const [alwaysOn, setAlwaysOnState] = useState(() => {
     try {
@@ -116,6 +120,20 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     }, delays[tries]);
   }, [send]);
 
+  // Say one sentence at the pace of its mood, and let the orb take that colour.
+  const speakPart = useCallback(
+    (id: number, text: string) => {
+      const m = moodOf(text);
+      setMood(m);
+      send({ cmd: 'speak', id, text, speed: SPEED[m] });
+    },
+    [send],
+  );
+  const clearAck = useCallback(() => {
+    if (ackTimer.current !== null) clearTimeout(ackTimer.current);
+    ackTimer.current = null;
+  }, []);
+
   const dispatch = useCallback(
     (ev: TurnEvent) => {
       const before = state.current;
@@ -149,6 +167,15 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           // If the last answer was cut off, the assistant is told what was actually heard of it.
           const note = cutNote.current;
           cutNote.current = '';
+          // If the answer is slow to start, say something short rather than leave silence (a person would).
+          clearAck();
+          ackTimer.current = setTimeout(() => {
+            ackTimer.current = null;
+            if (!firstPiece.current && waiting.current && state.current.voiceOn && !workingNow.current && state.current.phase === 'thinking') {
+              const text = ACKNOWLEDGEMENTS[ackIndex.current++ % ACKNOWLEDGEMENTS.length];
+              send({ cmd: 'speak', id: streamId.current, text, speed: 1.05 });
+            }
+          }, 700);
           const prompt = note ? `[You were interrupted while saying: \u201c${note}\u201d]\n${a.text}` : a.text;
           ask.current(prompt).then((ok) => {
             if (!ok) {
@@ -216,6 +243,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           break;
         case 'interrupted':
           // You cut in. The worker has already stopped talking and told us what had been said.
+          clearAck();
           cutNote.current = e.spoken_text;
           stream.current = null; // do not speak the rest of that reply
           waiting.current = null; // nor the stored copy of it when it arrives
@@ -224,7 +252,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           d({ type: 'interrupted', at });
           break;
         case 'speech_end':
-          d({ type: 'tts-end', at });
+          // While the answer is still coming, an acknowledgement ending is not the end of the turn.
+          d(waiting.current !== null ? { type: 'filler-end', at } : { type: 'tts-end', at });
           break;
         case 'error':
           notice.current(e.message);
@@ -289,14 +318,15 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       if (!state.current.voiceOn || !w || !s || id !== w.challengeId) return;
       if (!firstPiece.current) {
         firstPiece.current = true;
+        clearAck();
         dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
       }
-      for (const part of s.push(text)) send({ cmd: 'speak', id: streamId.current, text: part });
+      for (const part of s.push(text)) speakPart(streamId.current, part);
     });
     return () => {
       stop.then((f) => f());
     };
-  }, [send]);
+  }, [send, speakPart, clearAck]);
   useEffect(() => {
     if (state.current.phase === 'idle' || state.current.phase === 'hearing') firstPiece.current = false;
   }, [turn.phase]);
@@ -324,7 +354,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     if (live && live.started && !reply.isError) {
       // It was spoken as it arrived: only the rest (and the pointer to what is on screen) is left.
       const rest = live.finish();
-      for (const part of rest) send({ cmd: 'speak', id: streamId.current, text: part });
+      for (const part of rest) speakPart(streamId.current, part);
       send({ cmd: 'speak_end', id: streamId.current });
       if (live.count === 0) dispatchRef.current({ type: 'no-speech' });
       return;
@@ -336,7 +366,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       dispatchRef.current({ type: 'no-speech' });
       return;
     }
-    for (const part of sentences(text)) send({ cmd: 'speak', id: streamId.current, text: part });
+    for (const part of sentences(text)) speakPart(streamId.current, part);
     send({ cmd: 'speak_end', id: streamId.current });
   }, [messages, challengeId, send]);
 
@@ -438,6 +468,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     live,
     heard,
     mic,
+    mood,
     alwaysOn,
     setAlwaysOn,
     wakePhrase,

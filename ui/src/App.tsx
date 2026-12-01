@@ -282,7 +282,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   });
   const voiceOn = voice.voiceOn || (demoVoice?.on ?? false);
   // While you talk with the assistant and this window is not in front, the orb floats at the bottom of the screen.
-  useOverlay(voice.voiceOn, { state: voice.orbState, caption: voice.caption, text: voice.heard || undefined });
+  useOverlay(voice.voiceOn, { state: voice.orbState, caption: voice.caption, text: voice.heard || undefined, mood: voice.mood });
 
   /** Anything that runs tools: show the terminal, live output and Stop. */
   const runTool = async (action: () => Promise<Challenge>, done: string, inline = false) => {
@@ -602,6 +602,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         tasks={tasks}
         transcript={demoVoice?.transcript ?? (voice.voiceOn ? voice.heard : undefined)}
         mic={voice.voiceOn ? voice.mic : undefined}
+        mood={voice.mood}
         bargeIn={voice.bargeIn}
         onBargeIn={voice.setBargeIn}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
