@@ -65,6 +65,14 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   const [lastMetrics, setLastMetrics] = useState<TurnMetrics | null>(null);
   const [mic, setMic] = useState('');
   const [mood, setMood] = useState<Mood>('calm');
+  // Room speakers instead of a headset: take its own voice out of the microphone (off unless the owner turns it on).
+  const [echoCancel, setEchoCancelState] = useState(() => {
+    try {
+      return localStorage.getItem('ctfdeck.echoCancel') === '1';
+    } catch {
+      return false;
+    }
+  });
   const ackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ackIndex = useRef(0);
   // Always listening for the wake phrase. Nothing is recorded or transcribed until it is heard.
@@ -422,13 +430,14 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     // 'start' first: it launches the worker. A setting sent before it would have nothing to reach.
     send({ cmd: 'start' });
     send({ cmd: 'barge_in', on: bargeIn, force: bargeForced() });
+    send({ cmd: 'echo_cancel', on: echoCancel });
     // Silence for the first seconds usually means the wrong microphone, not a quiet room.
     setTimeout(() => {
       if (state.current.voiceOn && !heardSomething.current) {
         notice.current('I cannot hear anything yet. Check the microphone shown on screen is the one you are speaking into.');
       }
     }, 8000);
-  }, [bargeIn, send]);
+  }, [bargeIn, echoCancel, send]);
 
   const stop = useCallback(() => {
     send({ cmd: 'stop_speaking' });
@@ -470,6 +479,18 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     [send],
   );
 
+  const setEchoCancel = useCallback(
+    (on: boolean) => {
+      setEchoCancelState(on);
+      try {
+        localStorage.setItem('ctfdeck.echoCancel', on ? '1' : '0');
+      } catch {
+        /* a remembered choice is a convenience only */
+      }
+      send({ cmd: 'echo_cancel', on });
+    },
+    [send],
+  );
   const setBargeIn = useCallback(
     (on: boolean) => {
       setBargeInState(on);
@@ -499,6 +520,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     metrics: lastMetrics,
     bargeIn,
     setBargeIn,
+    echoCancel,
+    setEchoCancel,
     start,
     stop,
   };

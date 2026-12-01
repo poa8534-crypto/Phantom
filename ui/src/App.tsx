@@ -609,6 +609,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         mood={voice.mood}
         bargeIn={voice.bargeIn}
         onBargeIn={voice.setBargeIn}
+        echoCancel={voice.echoCancel}
+        onEchoCancel={voice.setEchoCancel}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
         onEndVoice={voice.stop}
       />

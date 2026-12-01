@@ -92,7 +92,7 @@ Cancel rules (interface), because the backend has one shared stop flag:
 | P2 (built) | Worker-side interruption: duck, stop, resume, `interrupted{spoken_text}` | the voice dips at the first clear speech frame; it stops about 0.5 s after you start (measured 487 ms; the speech detector needs about 0.2 s to be sure it is speech); a 150 ms cough does not stop it | file-as-microphone harness: overlapping speech stops playback; a cough does not; the event carries the spoken text |
 | P3 (built) | Cancel semantics + context handoff (needs a Backend request) | an interrupted reply costs no red error card; the next answer refers to what was heard | UI logic tests; Backend test for a reply-only cancel |
 | P4 (covered) | "Hey Jarvis" while it speaks | interrupts within 500 ms; own voice never triggers it | harness |
-| P5 | Echo cancellation for speakers | 15 dB or more of echo removed; interruption works on laptop speakers | measured with the loopback harness |
+| P5 (built; echo amount not measured) | Echo cancellation for speakers | 15 dB or more of echo removed; interruption works on laptop speakers | measured with the loopback harness |
 | P6 (built) | Naturalness: short acknowledgement when the first sentence is more than 0.7 s away, pace per state, emotion cues, the orb reacting to tone | owner's judgement | listening session |
 | P7 (built) | Tuning session redesign: sentences in a floating window, one continuous recording, per-sentence scoring | complete 15 sentences with no stall | scripted |
 
@@ -129,4 +129,6 @@ Fixed, each with a test where one can be written without a microphone:
 - Barge-in on laptop speakers would interrupt itself: the worker now listens while it speaks only for a Bluetooth or USB headset, or when you ticked the box yourself (or in the file-as-microphone test mode).
 - The interface: `onAsk` called an old copy of the send function; the stream of a new question is now created at the moment it is really sent; the cancel is requested only while a reply is being written; the "you were interrupted while saying" note is cleaned of brackets and quotes, expires after two minutes and stays in its own conversation; a last piece of the reply that arrived after the stored one is spoken.
 
-Not done: P5 (echo cancellation for room speakers, see below).
+P5 (echo cancellation for room speakers): built as `EchoCanceller` in the worker. It runs PipeWire's WebRTC canceller as its own small process (two virtual devices while it runs; nothing written to the system configuration; it dies with the worker), is off unless you tick "I am using speakers", and lets interruption work on speakers. `voice/bench/echo_test.py` proves it starts and stops cleanly and never changes your default devices. **How many decibels of echo it removes has NOT been measured**: that needs a real speaker and microphone in a room. Try it on speakers and tell me if it still interrupts itself.
+
+P4 ("Hey Jarvis" while it speaks): a reply is only ever spoken during a conversation, when the worker is already in talk mode; there, "Hey Jarvis, wait" interrupts like any speech and the phrase is stripped from the question (self-test: a leading 'hey jarvis' is not part of the question).

@@ -23,6 +23,7 @@ Commands, on stdin:
     {"cmd": "speak_end", "id": 7}             the last sentence of reply 7 has been sent
     {"cmd": "stop_speaking"}
     {"cmd": "barge_in", "on": true}   allow interrupting while it speaks (use headphones)
+    {"cmd": "echo_cancel", "on": true} room speakers: run the echo canceller at the next listen (see EchoCanceller)
     {"cmd": "quit"}
 
 Events, on stdout:
@@ -54,6 +55,7 @@ import os
 import queue
 import re
 import signal
+import shutil
 import subprocess
 import sys
 import threading
@@ -106,6 +108,7 @@ def emit(**event) -> None:
         except (BrokenPipeError, ValueError):
             # The app that started this process is gone: give the headset back, then stop.
             restore_headsets()
+            ECHO.stop()
             os._exit(0)
 
 
@@ -519,6 +522,94 @@ class Speaker:
             self.current = ""
 
 
+class EchoCanceller:
+    """For room speakers: PipeWire's WebRTC echo canceller, run as its own small process.
+
+    While it runs there are two extra devices: a microphone with its own echo taken out, and a speaker that
+    gives the canceller the reference it needs. Nothing is written to the system configuration, the default
+    devices never change, and when this process is stopped (or the worker dies) the devices are gone.
+    """
+
+    SOURCE = "ctfdeck-ec-source"
+    SINK = "ctfdeck-ec-sink"
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.conf: Path | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    @staticmethod
+    def available() -> bool:
+        return shutil.which("pipewire") is not None and any(Path(p).exists() for p in (
+            "/usr/lib/x86_64-linux-gnu/spa-0.2/aec/libspa-aec-webrtc.so", "/usr/lib/spa-0.2/aec/libspa-aec-webrtc.so", "/usr/lib64/spa-0.2/aec/libspa-aec-webrtc.so"))
+
+    def start(self, mic: str, speaker: str | None = None) -> bool:
+        """Start it for this microphone (and speaker; None means the default one). True when the devices exist."""
+        if self.active:
+            return True
+        if not self.available():
+            return False
+        target = lambda name: f' target.object = "{name}"' if name else ""  # noqa: E731
+        conf = f"""context.properties = {{ log.level = 1 }}
+context.spa-libs = {{ audio.convert.* = audioconvert/libspa-audioconvert, support.* = support/libspa-support }}
+context.modules = [
+  {{ name = libpipewire-module-rt args = {{ nice.level = -11 }} flags = [ ifexists nofail ] }}
+  {{ name = libpipewire-module-protocol-native }}
+  {{ name = libpipewire-module-client-node }}
+  {{ name = libpipewire-module-adapter }}
+  {{ name = libpipewire-module-echo-cancel
+    args = {{
+      library.name = aec/libspa-aec-webrtc
+      monitor.mode = false
+      capture.props = {{ node.name = "ctfdeck-ec-capture" node.passive = true{target(mic)} }}
+      source.props = {{ node.name = "{self.SOURCE}" node.description = "CTFDeck echo-cancelled microphone" priority.session = 0 priority.driver = 0 }}
+      sink.props = {{ node.name = "{self.SINK}" node.description = "CTFDeck echo-cancelled speaker" priority.session = 0 priority.driver = 0 }}
+      playback.props = {{ node.name = "ctfdeck-ec-playback" node.passive = true{target(speaker)} }}
+    }}
+  }}
+]
+"""
+        DATA.mkdir(parents=True, exist_ok=True)
+        self.conf = DATA / "echo-cancel.conf"
+        self.conf.write_text(conf)
+
+        def die_with_the_worker() -> None:  # the canceller must not outlive the worker
+            try:
+                import ctypes
+
+                ctypes.CDLL("libc.so.6").prctl(1, 15)  # PR_SET_PDEATHSIG, SIGTERM
+            except Exception:  # noqa: BLE001
+                pass
+
+        self.proc = subprocess.Popen(["pipewire", "-c", str(self.conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=die_with_the_worker)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                break
+            names = {str(((n.get("info") or {}).get("props") or {}).get("node.name", "")) for n in _dump()}
+            if {self.SOURCE, self.SINK} <= names:
+                return True
+            time.sleep(0.2)
+        self.stop()
+        return False
+
+    def stop(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                self.proc.kill()
+                self.proc.wait()
+        self.proc = None
+
+
+ECHO = EchoCanceller()
+
+
 # ------------------------------------------------------------------- microphone
 
 
@@ -595,6 +686,8 @@ def bt_set_profile(address: str, wanted: tuple[str, ...]) -> str | None:
 
 def pick_sink(address: str | None) -> str | None:
     """The speaker that goes with the microphone: the same headset, if that is what is listening."""
+    if ECHO.active:
+        return EchoCanceller.SINK  # room speakers: through the canceller, so it has the reference signal
     if not address:
         return None
     for n in _dump():
@@ -755,6 +848,7 @@ class Listener:
         self.barge_in = True  # a person can be interrupted ...
         self.barge_force = False  # ... on a headset (or when the owner insisted); on room speakers it would hear itself
         self.headset = False  # the microphone in use is a headset's
+        self.echo_wanted = False  # the owner is on room speakers and wants the echo taken out
         self.source: str | None = None
         self.skip_frames = 0  # frames to drop at the start (the pop after a headset changes mode)
         self.address: str | None = None  # the Bluetooth headset in use, if that is the microphone
@@ -780,6 +874,13 @@ class Listener:
             return
         self.source = picked[0]
         self.headset = rank_source(picked[0]) <= 1  # a Bluetooth or USB headset: its voice cannot reach the microphone
+        if not self.headset and self.echo_wanted and not os.environ.get("CTFDECK_TEST_AUDIO"):
+            # Room speakers: take its own voice out of the microphone, so you can talk over it.
+            if ECHO.start(picked[0]):
+                self.source = EchoCanceller.SOURCE
+                picked = (self.source, "echo-cancelled " + picked[1])
+            else:
+                emit(event="error", message="echo cancellation could not start; interruption stays off on speakers")
         label = picked[1]
         address = bt_address(picked[0]) if picked[0].startswith("bluez_input") else None
         self.address = address
@@ -813,7 +914,7 @@ class Listener:
     def can_cut_in(self) -> bool:
         """Listening while it speaks is only safe when its voice cannot reach the microphone: a headset (or an
         owner who insisted, or the file-as-microphone test mode). On room speakers it would interrupt itself."""
-        return bool(self.barge_force or self.headset or os.environ.get("CTFDECK_TEST_AUDIO"))
+        return bool(self.barge_force or self.headset or ECHO.active or os.environ.get("CTFDECK_TEST_AUDIO"))
 
     def _open_stream(self) -> subprocess.Popen:
         test_audio = os.environ.get("CTFDECK_TEST_AUDIO")  # tests only: a WAV file in place of the microphone
@@ -1094,6 +1195,10 @@ def serve() -> None:
                 speaker.end(int(msg.get("id", 0)))
             elif cmd == "stop_speaking":
                 speaker.stop()
+            elif cmd == "echo_cancel":
+                listener.echo_wanted = bool(msg.get("on"))
+                if not listener.echo_wanted:
+                    ECHO.stop()
             elif cmd == "barge_in":
                 listener.barge_in = bool(msg.get("on"))
                 listener.barge_force = bool(msg.get("force", False))
@@ -1103,6 +1208,7 @@ def serve() -> None:
             emit(event="error", message=f"bad command: {e}")
     listener.stop()
     speaker.stop()
+    ECHO.stop()
 
 
 def selftest() -> int:

@@ -29,6 +29,9 @@ interface VoiceStageProps {
   /** Whether speaking over the assistant interrupts it. Only sensible with headphones. */
   bargeIn?: boolean;
   onBargeIn?: (on: boolean) => void;
+  /** Room speakers: take its own voice out of the microphone so you can talk over it. */
+  echoCancel?: boolean;
+  onEchoCancel?: (on: boolean) => void;
   /** The microphone in use, so a wrong one is easy to spot. */
   mic?: string;
   /** How the last sentence feels: the orb's colour follows it. */
@@ -45,7 +48,7 @@ const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
  * blurred background. While agents work, it glides to a card at the side and
  * says what is going on.
  */
-export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn, mic, mood = 'calm' }: VoiceStageProps) {
+export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn, echoCancel, onEchoCancel, mic, mood = 'calm' }: VoiceStageProps) {
   const [win, setWin] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const onResize = () => setWin({ w: window.innerWidth, h: window.innerHeight });
@@ -128,6 +131,12 @@ export function VoiceStage({ mode, state, caption, level, theme, tasks, transcri
           <label className="mt-1 flex items-center gap-2 text-[12px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">
             <input type="checkbox" checked={!!bargeIn} onChange={(e) => onBargeIn(e.target.checked)} />
             I am wearing headphones: let me interrupt
+          </label>
+        )}
+        {onEchoCancel && (
+          <label className="flex items-center gap-2 text-[12px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+            <input type="checkbox" checked={!!echoCancel} onChange={(e) => onEchoCancel(e.target.checked)} />
+            I am using speakers: take the echo out (takes effect next time it listens)
           </label>
         )}
         <button
