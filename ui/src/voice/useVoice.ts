@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { speakable, sentences } from './speakable';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
-import { voiceApi, type VoiceEvent } from './client';
+import { voiceApi, type VoiceCommand, type VoiceEvent } from './client';
 import type { ChatMessage } from '../types';
 
 interface Options {
@@ -11,7 +11,8 @@ interface Options {
   onAsk: (text: string) => Promise<boolean>;
   /** Show a message to the user. */
   onNotice: (message: string) => void;
-  /** The conversation of the open challenge, to find the reply to speak. */
+  /** The open challenge, and its conversation, to find the reply to speak. */
+  challengeId: string;
   messages: ChatMessage[];
   /** True while a tool or an agent is running. */
   working: boolean;
@@ -29,7 +30,14 @@ const CAPTIONS: Record<TurnPhase, string> = {
   speaking: 'Speaking…',
 };
 
-export function useVoice({ onAsk, onNotice, messages, working, level }: Options) {
+/** The question that is out, and where its answer will appear. */
+interface Waiting {
+  challengeId: string;
+  /** The last message before the question; the answer is the first agent message after it. */
+  lastId: string;
+}
+
+export function useVoice({ onAsk, onNotice, challengeId, messages, working, level }: Options) {
   const [turn, setTurn] = useState<TurnState>(initialTurn);
   const [heard, setHeard] = useState('');
   const [bargeIn, setBargeInState] = useState(() => {
@@ -44,42 +52,54 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
   const heardSomething = useRef(false);
 
   const state = useRef(turn);
-  const waitingFor = useRef<string | null>(null); // the last message id when a question was asked
+  const waiting = useRef<Waiting | null>(null);
   const speechId = useRef(0);
+  const turnId = useRef(0); // numbers each 'finish', so a late transcript cannot feed the next turn
   const ask = useRef(onAsk);
   const notice = useRef(onNotice);
+  const here = useRef({ challengeId, messages });
   ask.current = onAsk;
   notice.current = onNotice;
+  here.current = { challengeId, messages };
 
-  const send = useCallback((cmd: Parameters<typeof voiceApi.send>[0]) => {
-    voiceApi.send(cmd).catch((e) => notice.current(String(e)));
+  // Commands go to the worker one at a time and in order. Each call to the desktop app is
+  // handled on its own thread, so without this a "stop" could overtake the sentences before it.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const send = useCallback((cmd: VoiceCommand) => {
+    queue.current = queue.current.then(() => voiceApi.send(cmd)).catch((e) => notice.current(String(e)));
   }, []);
 
   const dispatch = useCallback(
     (ev: TurnEvent) => {
-      const { state: next, actions } = step(state.current, ev);
+      const before = state.current;
+      const { state: next, actions } = step(before, ev);
       state.current = next;
       setTurn(next);
       if (next.metrics.totalMs !== undefined) setLastMetrics(next.metrics);
+      // Back to idle after a turn: whatever the microphone heard meanwhile is not a new question.
+      if (next.voiceOn && next.phase === 'idle' && (before.phase === 'speaking' || before.phase === 'thinking')) {
+        send({ cmd: 'discard' });
+      }
       for (const a of actions as TurnAction[]) {
-        if (a.type === 'stop-recording') send({ cmd: 'finish' });
+        if (a.type === 'stop-recording') send({ cmd: 'finish', turn: ++turnId.current });
         else if (a.type === 'discard-recording') send({ cmd: 'discard' });
         else if (a.type === 'stop-speaking') send({ cmd: 'stop_speaking' });
+        else if (a.type === 'gave-up') notice.current('No answer came back in time, so I am listening again.');
         else if (a.type === 'ask') {
           setHeard(a.text);
-          waitingFor.current = messages[messages.length - 1]?.id ?? '';
+          const { challengeId: id, messages: now } = here.current;
+          waiting.current = { challengeId: id, lastId: now[now.length - 1]?.id ?? '' };
           ask.current(a.text).then((ok) => {
             if (!ok) {
-              waitingFor.current = null;
-              dispatch({ type: 'no-speech' });
+              waiting.current = null;
+              dispatchRef.current({ type: 'no-speech' });
               notice.current('The question could not be sent. Try again in a moment.');
             }
           });
         }
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [send, messages],
+    [send],
   );
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
@@ -104,6 +124,8 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
           if (state.current.phase === 'speaking') level.current = e.level;
           break;
         case 'transcript':
+          // Only the transcript of the turn that was just finished counts.
+          if (e.turn !== undefined && e.turn !== turnId.current) break;
           setHeard(e.text);
           d({ type: 'transcript', text: e.text, final: e.final, at });
           break;
@@ -115,6 +137,12 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
           break;
         case 'error':
           notice.current(e.message);
+          break;
+        case 'mic_lost':
+          state.current = initialTurn();
+          setTurn(state.current);
+          level.current = 0;
+          notice.current('The microphone stopped (the headset may have disconnected). Voice is off.');
           break;
         case 'exited':
           state.current = initialTurn();
@@ -128,29 +156,33 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
     };
   }, [level]);
 
-  // The turn timer: decides when you have finished speaking.
+  // The turn timer: decides when you have finished speaking, and when you interrupt.
   useEffect(() => {
     if (!turn.voiceOn) return;
     const timer = setInterval(() => dispatchRef.current({ type: 'tick', at: performance.now() }), 50);
     return () => clearInterval(timer);
   }, [turn.voiceOn]);
 
-  // First words of a reply, for the latency figures.
-  const firstToken = useRef(false);
-  useEffect(() => {
-    if (turn.phase !== 'thinking') firstToken.current = false;
-  }, [turn.phase]);
-
-  // Speak the reply once it is written.
+  // Speak the answer to the question that was asked, once it is written.
   const spokenFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!state.current.voiceOn || waitingFor.current === null) return;
-    const last = messages[messages.length - 1];
-    if (!last || last.id === waitingFor.current || last.role === 'operator' || spokenFor.current === last.id) return;
-    spokenFor.current = last.id;
-    waitingFor.current = null;
-    if (!firstToken.current) dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
-    const text = last.isError ? 'Something went wrong. The details are on screen.' : speakable(last.text);
+    const w = waiting.current;
+    if (!state.current.voiceOn || w === null) return;
+    // You moved to another challenge: that conversation's answer is not the one to speak.
+    if (w.challengeId !== challengeId) {
+      waiting.current = null;
+      dispatchRef.current({ type: 'no-speech' });
+      return;
+    }
+    const from = w.lastId ? messages.findIndex((m) => m.id === w.lastId) : -1;
+    if (w.lastId && from < 0) return;
+    // The answer is the first agent message after the question, not a later tool or agent message.
+    const reply = messages.slice(from + 1).find((m) => m.role === 'agent');
+    if (!reply || spokenFor.current === reply.id) return;
+    spokenFor.current = reply.id;
+    waiting.current = null;
+    dispatchRef.current({ type: 'llm-first-token', at: performance.now() });
+    const text = reply.isError ? 'Something went wrong. The details are on screen.' : speakable(reply.text);
     if (!text) {
       dispatchRef.current({ type: 'no-speech' });
       return;
@@ -158,7 +190,7 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
     const id = ++speechId.current;
     // One command per sentence, so the first can start while the others are made.
     for (const part of sentences(text)) send({ cmd: 'speak', id, text: part });
-  }, [messages, send]);
+  }, [messages, challengeId, send]);
 
   // Tools and agents moving the orb to the side.
   const wasWorking = useRef(false);
@@ -182,9 +214,11 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
     state.current = step(initialTurn(), { type: 'voice-on' }).state;
     setTurn(state.current);
     setHeard('');
+    waiting.current = null;
     heardSomething.current = false;
-    send({ cmd: 'barge_in', on: bargeIn });
+    // 'start' first: it launches the worker. A setting sent before it would have nothing to reach.
     send({ cmd: 'start' });
+    send({ cmd: 'barge_in', on: bargeIn });
     // Silence for the first seconds usually means the wrong microphone, not a quiet room.
     setTimeout(() => {
       if (state.current.voiceOn && !heardSomething.current) {
@@ -198,6 +232,7 @@ export function useVoice({ onAsk, onNotice, messages, working, level }: Options)
     send({ cmd: 'stop' });
     state.current = step(state.current, { type: 'voice-off' }).state;
     setTurn(state.current);
+    waiting.current = null;
     level.current = 0;
   }, [level, send]);
 

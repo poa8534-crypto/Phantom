@@ -9,13 +9,16 @@ data="${CTFDECK_VOICE_DIR:-$HOME/.local/share/ctfdeck/voice}"
 stt="${CTFDECK_STT_MODEL:-small.en}"
 voice="${CTFDECK_VOICE:-en_US-lessac-medium}"
 
-command -v pw-record >/dev/null && command -v pw-play >/dev/null || {
-    echo "PipeWire's pw-record and pw-play are needed for the microphone and speaker." >&2
-    exit 1
-}
+for tool in pw-record pw-play pw-dump wpctl; do
+    command -v "$tool" >/dev/null || {
+        echo "PipeWire's $tool is needed for the microphone and speaker." >&2
+        exit 1
+    }
+done
 
 python3 -m venv "$env"
-"$env/bin/pip" install faster-whisper piper-tts
+# The versions this was tested with. Newer ones may change the interfaces the worker uses.
+"$env/bin/pip" install faster-whisper==1.2.1 piper-tts==1.8.0
 
 mkdir -p "$data/whisper" "$data/piper"
 "$env/bin/python" -m piper.download_voices "$voice" --download-dir "$data/piper"

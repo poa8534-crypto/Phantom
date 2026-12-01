@@ -40,9 +40,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import atexit
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -60,9 +62,9 @@ RATE = 16_000
 FRAME = 512  # 32 ms: what the voice activity model takes
 PRE_ROLL = 10  # frames kept from before speech started, so the first word is not clipped
 START_FRAMES = 2  # consecutive speech frames before "speaking"
-STOP_FRAMES = 5  # consecutive quiet frames before "not speaking" (160 ms)
+STOP_FRAMES = 8  # consecutive quiet frames before "not speaking" (256 ms): a pause inside a sentence is not the end
 ON, OFF = 0.5, 0.35  # speech probability thresholds, with a gap so it does not flutter
-MAX_RECORDING_S = 30  # a stuck microphone cannot record forever
+MAX_RECORDING_S = 60  # a stuck microphone cannot fill memory forever; the interface ends turns long before this
 ECHO_COOLDOWN_S = 0.35  # ignore the room's echo for a moment after speaking
 
 # Words the recogniser should expect. Tool names are rare words it would otherwise mangle.
@@ -71,9 +73,13 @@ PROMPT = (
     "hashid, john, openssl, base64, hex, XOR, RSA, PNG, ELF, pcap, SQL injection, flag."
 )
 # What Whisper tends to invent from silence or breath.
-HALLUCINATIONS = {"you", "thank you", "thanks for watching", "bye", "thanks", "okay", "uh", "um", "hmm"}
+# "okay" and "thanks" are real answers, so they are not in this list.
+HALLUCINATIONS = {"you", "thank you", "thanks for watching"}
 
 _out_lock = threading.Lock()
+
+# Headsets switched to call mode, so they can always be put back, whatever ends the worker.
+_RESTORE: dict[str, str] = {}
 
 
 def emit(**event) -> None:
@@ -82,7 +88,8 @@ def emit(**event) -> None:
             sys.stdout.write(json.dumps(event, separators=(",", ":")) + "\n")
             sys.stdout.flush()
         except (BrokenPipeError, ValueError):
-            # The app that started this process is gone: stop everything, quietly.
+            # The app that started this process is gone: give the headset back, then stop.
+            restore_headsets()
             os._exit(0)
 
 
@@ -199,15 +206,22 @@ class Speaker:
         self.active = False  # a sentence is being played now
         self.ended_at = 0.0
         self.player: subprocess.Popen | None = None
+        self.latest = 0  # the newest speech id seen
+        self.floor = 0  # ids at or below this were stopped and must not play
         self.target: str | None = None  # a specific output, such as the headset; None means the default
         self.lock = threading.Lock()
         threading.Thread(target=self._run, name="speaker", daemon=True).start()
 
     def say(self, speech_id: int, text: str) -> None:
+        # A sentence of a reply that was already stopped must not start talking again.
+        if speech_id <= self.floor:
+            return
+        self.latest = max(self.latest, speech_id)
         self.cancel.clear()
         self.queue.put((speech_id, text))
 
     def stop(self) -> None:
+        self.floor = max(self.floor, self.latest)
         self.cancel.set()
         with self.lock:
             if self.player and self.player.poll() is None:
@@ -264,7 +278,8 @@ class Speaker:
                         player.stdin.flush()
                     except (BrokenPipeError, ValueError):
                         return False
-                    emit(event="speech_level", level=round(level_of(piece / 32768.0), 3))
+                    if (played // step) % 2 == 0:  # about 20 a second is plenty for the orb
+                        emit(event="speech_level", level=round(level_of(piece / 32768.0), 3))
                     played += len(piece)
                     # Keep to real time, so the orb moves when the sound does.
                     wait = started + played / self.rate - time.monotonic() - 0.06
@@ -362,6 +377,50 @@ def pick_sink(address: str | None) -> str | None:
     return None
 
 
+def restore_headsets() -> None:
+    """Put every headset this process switched to call mode back where it was."""
+    while _RESTORE:
+        address, profile = _RESTORE.popitem()
+        try:
+            bt_set_profile(address, (profile,))
+        except Exception:  # noqa: BLE001 - nothing more can be done at exit
+            pass
+
+
+class Utterance:
+    """The audio of the turn being recorded.
+
+    Until speech starts only the last few frames are kept (the pre-roll, so the first word is not
+    clipped). Once speech has started everything is kept, through pauses, until the turn is taken.
+    A second "speech started" in the same turn, after a pause, must NOT start over.
+    """
+
+    def __init__(self) -> None:
+        self.pre: deque[np.ndarray] = deque(maxlen=PRE_ROLL)
+        self.frames: list[np.ndarray] = []
+        self.recording = False
+
+    def push(self, frame: np.ndarray, started: bool) -> None:
+        if self.recording:
+            self.frames.append(frame)
+            return
+        self.pre.append(frame)
+        if started:
+            self.recording = True
+            self.frames = list(self.pre)
+            self.pre.clear()
+
+    def take(self) -> np.ndarray:
+        frames = self.frames
+        self.frames, self.recording = [], False
+        self.pre.clear()
+        return np.concatenate(frames) if frames else np.zeros(0, dtype=np.float32)
+
+    @property
+    def seconds(self) -> float:
+        return len(self.frames) * FRAME / RATE
+
+
 class Listener:
     """Reads the microphone, finds speech, and keeps the recording of the current turn."""
 
@@ -370,12 +429,11 @@ class Listener:
         self.proc: subprocess.Popen | None = None
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
+        self.reset_gate = threading.Event()
         self.barge_in = False
         self.source: str | None = None
         self.lock = threading.Lock()
-        self.frames: list[np.ndarray] = []
-        self.recording = False
-        self.restore: tuple[str, str] | None = None  # (headset address, the profile it had before)
+        self.utt = Utterance()
 
     def start(self) -> None:
         if self.thread and self.thread.is_alive():
@@ -391,7 +449,8 @@ class Listener:
         if address:
             # A Bluetooth headset has no microphone in music mode. Switch to call mode while listening.
             dev = bt_device(address)
-            self.restore = (address, dev[1]) if dev and dev[1] and not dev[1].startswith("headset") else None
+            if dev and dev[1] and not dev[1].startswith("headset"):
+                _RESTORE[address] = dev[1]
             now = bt_set_profile(address, ("headset-head-unit", "headset-head-unit-cvsd"))
             if now:
                 time.sleep(1.0)  # the headset's nodes are rebuilt when the profile changes
@@ -405,60 +464,64 @@ class Listener:
             self.speaker.target = None
         emit(event="source", name=self.source, description=label)
         self.stop_flag.clear()
-        self.thread = threading.Thread(target=self._run, name="listener", daemon=True)
+        self.reset_gate.set()
+        with self.lock:
+            self.utt = Utterance()
+        proc = subprocess.Popen(
+            ["pw-record", "--target", self.source, "--rate", str(RATE), "--channels", "1", "--format", "s16", "--latency", "32ms", "-"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        self.proc = proc
+        self.thread = threading.Thread(target=self._run, args=(proc,), name="listener", daemon=True)
         self.thread.start()
 
     def stop(self) -> None:
         self.stop_flag.set()
-        if self.proc and self.proc.poll() is None:
-            self.proc.kill()
-        # Give the headset back to music mode.
-        if self.restore:
-            address, profile = self.restore
-            self.restore = None
-            bt_set_profile(address, (profile,))
+        proc = self.proc
+        if proc and proc.poll() is None:
+            proc.kill()
+        thread = self.thread
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=1.5)  # so a quick stop then start does not find the old reader still alive
+        restore_headsets()  # give the headset back to music mode
 
-    def finish(self) -> None:
-        audio = self._take()
-        threading.Thread(target=self._transcribe, args=(audio,), daemon=True).start()
+    def finish(self, turn: int = 0) -> None:
+        with self.lock:
+            audio = self.utt.take()
+        threading.Thread(target=self._transcribe, args=(audio, turn), daemon=True).start()
 
     def discard(self) -> None:
-        self._take()
-
-    def _take(self) -> np.ndarray:
         with self.lock:
-            frames, self.frames, self.recording = self.frames, [], False
-        return np.concatenate(frames) if frames else np.zeros(0, dtype=np.float32)
+            self.utt.take()
+        self.reset_gate.set()  # whatever was heard while the app was busy is not a new turn
 
-    def _transcribe(self, audio: np.ndarray) -> None:
+    def _transcribe(self, audio: np.ndarray, turn: int) -> None:
         started = time.monotonic()
         try:
             text = self.rec.transcribe(audio)
         except Exception as e:  # noqa: BLE001
             emit(event="error", message=f"transcription failed: {e}")
             text = ""
-        emit(event="transcript", text=text, final=True, ms=int((time.monotonic() - started) * 1000))
+        emit(event="transcript", text=text, final=True, turn=turn, ms=int((time.monotonic() - started) * 1000))
 
-    def _run(self) -> None:
-        self.proc = subprocess.Popen(
-            ["pw-record", "--target", self.source, "--rate", str(RATE), "--channels", "1", "--format", "s16", "--latency", "32ms", "-"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+    def _run(self, proc: subprocess.Popen) -> None:
         self.vad.reset()
         gate = Gate()
-        pre: deque[np.ndarray] = deque(maxlen=PRE_ROLL)
         count = 0
-        recorded_since = 0.0
         want = FRAME * 2
         try:
             while not self.stop_flag.is_set():
-                raw = self.proc.stdout.read(want)
+                raw = proc.stdout.read(want)
                 if len(raw) < want:
                     break
+                if self.reset_gate.is_set():
+                    self.reset_gate.clear()
+                    gate = Gate()
+                    self.vad.reset()
                 frame = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
                 count += 1
-                if count % 1 == 0:
+                if count % 2 == 0:  # about 15 a second is plenty for the orb
                     emit(event="level", level=round(level_of(frame), 3))
 
                 speaking_now = self.speaker is not None and (
@@ -466,8 +529,9 @@ class Listener:
                 )
                 if speaking_now and not self.barge_in:
                     # Half duplex: it does not listen to itself. Use headphones and allow barge-in to interrupt.
-                    gate.speaking, gate.run = False, 0
-                    pre.clear()
+                    gate = Gate()
+                    with self.lock:
+                        self.utt.pre.clear()
                     continue
 
                 p = self.vad.prob(frame)
@@ -476,22 +540,25 @@ class Listener:
 
                 change = gate.update(p)
                 with self.lock:
-                    if not self.recording:
-                        pre.append(frame)
-                    if change is True:
-                        self.recording, recorded_since = True, time.monotonic()
-                        self.frames = list(pre)
-                        pre.clear()
-                        emit(event="vad", speaking=True)
-                    elif self.recording:
-                        self.frames.append(frame)
-                if change is False:
+                    self.utt.push(frame, change is True)
+                    too_long = self.utt.recording and self.utt.seconds > MAX_RECORDING_S
+                    if too_long:
+                        self.utt.take()
+                if change is True:
+                    emit(event="vad", speaking=True)
+                elif change is False:
                     emit(event="vad", speaking=False)
-                if self.recording and time.monotonic() - recorded_since > MAX_RECORDING_S:
-                    self.finish()
+                if too_long:
+                    emit(event="error", message="that was too long to keep; it was dropped")
+        except Exception as e:  # noqa: BLE001 - the interface must hear about a dead microphone
+            emit(event="error", message=f"the microphone failed: {e}")
         finally:
-            if self.proc and self.proc.poll() is None:
-                self.proc.kill()
+            if proc.poll() is None:
+                proc.kill()
+            if not self.stop_flag.is_set():
+                # Not asked to stop: the headset left, or the recorder died.
+                restore_headsets()
+                emit(event="mic_lost")
 
 
 # ------------------------------------------------------------------------ main
@@ -506,6 +573,16 @@ def serve() -> None:
         emit(event="error", message=f"could not load the speech models: {e}")
         sys.exit(2)
     listener = Listener(vad, rec, speaker)
+    # The first run of each model is slow. Pay for it now, before "ready", not during the first question.
+    try:
+        rec.transcribe(np.zeros(RATE, dtype=np.float32))
+        for _ in speaker.voice.synthesize("Ready."):
+            pass
+    except Exception as e:  # noqa: BLE001
+        emit(event="error", message=f"warm-up failed: {e}")
+    atexit.register(restore_headsets)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(0))
     emit(event="ready", stt=STT_MODEL, voice=VOICE)
 
     for line in sys.stdin:
@@ -520,7 +597,7 @@ def serve() -> None:
             elif cmd == "stop":
                 listener.stop()
             elif cmd == "finish":
-                listener.finish()
+                listener.finish(int(msg.get("turn", 0)))
             elif cmd == "discard":
                 listener.discard()
             elif cmd == "speak":
@@ -578,6 +655,20 @@ def selftest() -> int:
     low = text.lower()
     check("speech to text", all(w in low for w in ("binwalk", "zip")), f"-> {text!r} ({took:.1f}s)")
     check("silence is not invented into words", rec.transcribe(np.zeros(RATE * 2, dtype=np.float32)) == "")
+    # A pause inside a sentence must not throw away what was said before it.
+    u = Utterance()
+    frame = lambda v: np.full(FRAME, v, dtype=np.float32)  # noqa: E731
+    for _ in range(5):
+        u.push(frame(0.0), False)  # quiet before speech: the pre-roll
+    u.push(frame(1.0), True)  # speech starts
+    for _ in range(10):
+        u.push(frame(1.0), False)  # speaking
+    for _ in range(8):
+        u.push(frame(0.0), False)  # a pause
+    u.push(frame(1.0), True)  # speech starts again after the pause
+    got = u.take()
+    check("a pause in a sentence keeps the words before it", got.size == 25 * FRAME and got[0] == 0.0 and got[-1] == 1.0, f"({got.size // FRAME} frames, expected 25)")
+    check("taking a turn empties the recording", u.take().size == 0 and not u.recording)
     names = ["alsa_input.pci-0000_00_1f.3.analog-stereo", "bluez_input.AA_BB_CC.0", "alsa_input.usb-Cam-00.mono"]
     check("microphone choice: headset, then usb, then built-in", [n for _, n in sorted((rank_source(n), n) for n in names)] == [names[1], names[2], names[0]])
     print("PASS" if ok else "FAILED")

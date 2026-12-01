@@ -224,6 +224,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const voice = useVoice({
     onAsk: (text) => handleSendCommand(text),
     onNotice: showToast,
+    challengeId: activeChallenge?.id ?? '',
     messages: activeChallenge?.messages ?? [],
     working: voiceWorking,
     level: stageLevel,

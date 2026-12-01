@@ -23,11 +23,13 @@ export interface TurnConfig {
   minSpeechMs: number;
   /** One turn is cut off after this long, so a stuck microphone cannot record forever. */
   maxUtteranceMs: number;
+  /** Waiting this long for a transcript or an answer gives up, so voice never stays deaf. */
+  maxWaitMs: number;
   /** Speech this long while the assistant talks interrupts it. */
   bargeInMs: number;
 }
 
-export const DEFAULT_CONFIG: TurnConfig = { minSilenceMs: 500, minSpeechMs: 250, maxUtteranceMs: 30_000, bargeInMs: 200 };
+export const DEFAULT_CONFIG: TurnConfig = { minSilenceMs: 300, minSpeechMs: 250, maxUtteranceMs: 30_000, maxWaitMs: 90_000, bargeInMs: 200 };
 
 export interface TurnMetrics {
   /** Speech stopped until the transcript was ready. */
@@ -54,6 +56,10 @@ export interface TurnState {
   transcript: string;
   /** Tools and agents running now; the phase is 'working' while this is above zero. */
   tasks: number;
+  /** A question was sent and its answer has not arrived. Only then does a finished task mean 'thinking'. */
+  questionPending: boolean;
+  /** When the wait for a transcript or an answer began, for the watchdog. */
+  waitingSince?: number;
 }
 
 export type TurnEvent =
@@ -76,11 +82,17 @@ export type TurnAction =
   | { type: 'stop-recording' } // you are done: transcribe what was recorded
   | { type: 'discard-recording' } // it was noise
   | { type: 'stop-speaking' } // you interrupted
-  | { type: 'ask'; text: string }; // send this to the model
+  | { type: 'ask'; text: string } // send this to the model
+  | { type: 'gave-up' }; // nothing came back in time: the interface should say so
 
-export const initialTurn = (): TurnState => ({ phase: 'idle', voiceOn: false, metrics: {}, transcript: '', tasks: 0 });
+export const initialTurn = (): TurnState => ({ phase: 'idle', voiceOn: false, metrics: {}, transcript: '', tasks: 0, questionPending: false });
 
-const settle = (s: TurnState): TurnState => ({ ...s, phase: s.voiceOn ? (s.tasks > 0 ? 'working' : 'idle') : 'idle' });
+const settle = (s: TurnState): TurnState => ({
+  ...s,
+  phase: s.voiceOn ? (s.tasks > 0 ? 'working' : 'idle') : 'idle',
+  questionPending: false,
+  waitingSince: undefined,
+});
 
 export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_CONFIG): { state: TurnState; actions: TurnAction[] } {
   const actions: TurnAction[] = [];
@@ -121,6 +133,16 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
       break;
     }
     case 'tick': {
+      // The voice detector only reports changes, so a sustained interruption is noticed here, by the clock.
+      if (s.phase === 'speaking' && s.interruptingSince !== undefined && ev.at - s.interruptingSince >= cfg.bargeInMs) {
+        actions.push({ type: 'stop-speaking' });
+        s = { ...s, phase: 'hearing', speechStartedAt: s.interruptingSince, lastSpeechAt: ev.at, interruptingSince: undefined, transcript: '', metrics: {} };
+      }
+      // Never stay deaf: a transcript or an answer that does not come ends the wait.
+      if ((s.phase === 'transcribing' || s.phase === 'thinking') && s.waitingSince !== undefined && ev.at - s.waitingSince >= cfg.maxWaitMs) {
+        actions.push({ type: 'gave-up' });
+        s = settle(s);
+      }
       if ((s.phase === 'hearing' || s.phase === 'endpointing') && s.speechStartedAt !== undefined) {
         const talked = (s.lastSpeechAt ?? s.speechStartedAt) - s.speechStartedAt;
         if (s.phase === 'endpointing' && ev.at - (s.lastSpeechAt ?? ev.at) >= cfg.minSilenceMs) {
@@ -129,11 +151,11 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
             s = { ...settle(s), speechStartedAt: undefined, lastSpeechAt: undefined };
           } else {
             actions.push({ type: 'stop-recording' });
-            s = { ...s, phase: 'transcribing', speechEndedAt: s.lastSpeechAt, speechStartedAt: undefined, metrics: {} };
+            s = { ...s, phase: 'transcribing', speechEndedAt: s.lastSpeechAt, speechStartedAt: undefined, waitingSince: ev.at, metrics: {} };
           }
         } else if (ev.at - s.speechStartedAt >= cfg.maxUtteranceMs) {
           actions.push({ type: 'stop-recording' });
-          s = { ...s, phase: 'transcribing', speechEndedAt: ev.at, speechStartedAt: undefined, metrics: {} };
+          s = { ...s, phase: 'transcribing', speechEndedAt: ev.at, speechStartedAt: undefined, waitingSince: ev.at, metrics: {} };
         }
       }
       break;
@@ -154,6 +176,8 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
         phase: 'thinking',
         transcript: text,
         transcriptAt: ev.at,
+        questionPending: true,
+        waitingSince: ev.at,
         metrics: { sttMs: s.speechEndedAt === undefined ? undefined : ev.at - s.speechEndedAt },
       };
       actions.push({ type: 'ask', text });
@@ -170,14 +194,15 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
     case 'task-end': {
       const tasks = Math.max(0, s.tasks - 1);
       s = { ...s, tasks };
-      if (tasks === 0 && s.phase === 'working') s = { ...s, phase: 'thinking' };
+      // Back to waiting for the answer only if a question is out. A command approved by hand has no answer to wait for.
+      if (tasks === 0 && s.phase === 'working') s = s.questionPending ? { ...s, phase: 'thinking', waitingSince: ev.at } : settle(s);
       break;
     }
     case 'tts-start': {
       const m: TurnMetrics = { ...s.metrics };
       if (s.firstTokenAt !== undefined) m.ttsFirstAudioMs = ev.at - s.firstTokenAt;
       if (s.speechEndedAt !== undefined) m.totalMs = ev.at - s.speechEndedAt;
-      s = { ...s, phase: 'speaking', metrics: m, interruptingSince: undefined };
+      s = { ...s, phase: 'speaking', metrics: m, interruptingSince: undefined, questionPending: false, waitingSince: undefined };
       break;
     }
     case 'tts-end':

@@ -90,14 +90,22 @@ fn log_file() -> Option<File> {
 impl Voice {
     /// Stops the worker. Called when the window closes.
     pub fn shutdown(&self) {
-        if let Some(mut w) = lock(&self.worker).take() {
-            let _ = writeln!(w.stdin, r#"{{"cmd":"quit"}}"#);
-            let _ = w.child.kill();
-            let _ = w.child.wait();
+        let Some(Worker { mut child, mut stdin }) = lock(&self.worker).take() else { return };
+        let _ = writeln!(stdin, r#"{{"cmd":"quit"}}"#);
+        drop(stdin);
+        // Give it a moment to put a Bluetooth headset back to music mode before it is stopped.
+        for _ in 0..40 {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
-    fn spawn(&self, window: &AppHandle) -> Reply<()> {
+    /// Starts the worker into `slot`. The caller holds the lock, so two commands cannot start two workers.
+    fn spawn(&self, window: &AppHandle, slot: &mut Option<Worker>) -> Reply<()> {
         if let Some(why) = ready_reason() {
             return Err(why);
         }
@@ -112,7 +120,7 @@ impl Voice {
         let stdin = child.stdin.take().ok_or("no input to the voice worker")?;
         let stdout = child.stdout.take().ok_or("no output from the voice worker")?;
         let pid = child.id();
-        *lock(&self.worker) = Some(Worker { child, stdin });
+        *slot = Some(Worker { child, stdin });
 
         let window = window.clone();
         let slot = Arc::clone(&self.worker);
@@ -122,10 +130,12 @@ impl Voice {
                     let _ = window.emit("voice", event);
                 }
             }
-            // The worker ended: say so, unless a newer one has taken its place.
+            // The worker ended: collect it, so no zombie is left, and say so, unless a newer one has taken its place.
             let mut guard = lock(&slot);
             if guard.as_ref().is_some_and(|w| w.child.id() == pid) {
-                *guard = None;
+                if let Some(mut w) = guard.take() {
+                    let _ = w.child.wait();
+                }
                 let _ = window.emit("voice", json!({"event": "exited"}));
             }
         });
@@ -158,15 +168,15 @@ pub fn voice_send(window: AppHandle, voice: State<Voice>, command: Value) -> Rep
         voice.shutdown();
         return Ok(());
     }
-    let running = lock(&voice.worker).is_some();
-    if !running {
+    // One lock from the check to the write: no second worker, and the command reaches the one that is running.
+    let mut guard = lock(&voice.worker);
+    if guard.is_none() {
         // Only turning voice on starts the worker; anything else has nothing to talk to.
         if !matches!(name, "start" | "speak") {
             return Ok(());
         }
-        voice.spawn(&window)?;
+        voice.spawn(&window, &mut guard)?;
     }
-    let mut guard = lock(&voice.worker);
     let worker = guard.as_mut().ok_or("the voice worker stopped")?;
     writeln!(worker.stdin, "{command}").map_err(|e| format!("the voice worker stopped: {e}"))?;
     worker.stdin.flush().map_err(|e| e.to_string())

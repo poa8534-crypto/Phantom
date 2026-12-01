@@ -9,12 +9,15 @@
 /** The longest text spoken for one reply. The rest stays on screen. */
 export const SPEAK_LIMIT = 700;
 
-const FENCE = /```([a-zA-Z]*)[^\n]*\n([\s\S]*?)(```|$)/g;
+const FENCE = /(?:```|~~~)([a-zA-Z]*)[^\n]*\n([\s\S]*?)(?:```|~~~|$)/g;
 const FLAG = /\b[A-Za-z0-9_]{2,32}\{[^{}\n]{1,100}\}/g;
 const URL = /\bhttps?:\/\/[^\s)]+/g;
 // 16 or more hex digits, or a long base64-looking run: never read these out.
 const LONG_VALUE = /(?<![A-Za-z0-9+/_=-])(?:[A-Fa-f0-9]{16,}|[A-Za-z0-9+/_-]{28,}={0,2})(?![A-Za-z0-9+/_-])/g;
-const PATH = /(?:^|\s)(?:\/|~\/|\.\/)[^\s]{12,}/g;
+const PATH = /(?:^|\s)(?:\/|~\/|\.\/)[^\s]{2,}/g;
+const ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b/g;
+// One bare word, such as a tool name. Anything else in backticks is code and stays on screen.
+const BARE_WORD = /^[A-Za-z][A-Za-z0-9_-]{1,20}$/;
 
 /** Turn a reply written for the screen into text that is fine to speak. */
 export function speakable(reply: string): string {
@@ -29,10 +32,11 @@ export function speakable(reply: string): string {
 
   text = text
     // Inline code: short names are fine to say, anything longer stays on screen.
-    .replace(/`([^`\n]+)`/g, (_m, code: string) => (code.length <= 24 && !/\s{2,}|[|><;]/.test(code) ? code : ' something on screen '))
+    .replace(/`([^`\n]+)`/g, (_m, code: string) => (BARE_WORD.test(code) ? code : ' something on screen '))
     .replace(FLAG, ' a flag candidate, it is on screen ')
     .replace(URL, ' a link ')
     .replace(PATH, ' a file path ')
+    .replace(ADDRESS, ' an address ')
     .replace(LONG_VALUE, ' a long value ')
     // Markdown furniture.
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')

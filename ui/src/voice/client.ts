@@ -10,18 +10,19 @@ export type VoiceEvent =
   | { event: 'source'; name: string; description: string }
   | { event: 'vad'; speaking: boolean }
   | { event: 'level'; level: number }
-  | { event: 'transcript'; text: string; final: boolean; ms?: number }
+  | { event: 'transcript'; text: string; final: boolean; turn?: number; ms?: number }
   | { event: 'speech_start'; id: number }
   | { event: 'speech_level'; level: number }
   | { event: 'speech_end'; id: number; interrupted: boolean }
   | { event: 'error'; message: string }
+  | { event: 'mic_lost' }
   | { event: 'exited' };
 
 /** What the worker is told. */
 export type VoiceCommand =
   | { cmd: 'start' }
   | { cmd: 'stop' }
-  | { cmd: 'finish' }
+  | { cmd: 'finish'; turn: number }
   | { cmd: 'discard' }
   | { cmd: 'speak'; id: number; text: string }
   | { cmd: 'stop_speaking' }

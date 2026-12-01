@@ -21,8 +21,12 @@ test('code blocks, hex, base64, urls, paths and flags never reach the voice', ()
   for (const bad of ['flag{', '5f4dcc', '/home/user', 'https://', 'QmFzZTY0', '00000000', 'xxd']) assert.ok(!out.includes(bad), `${bad} leaked: ${out}`);
 });
 
-test('short inline names are kept, long inline code is not', () => {
+test('a bare tool name is spoken, anything that looks like a command is not', () => {
   assert.match(speakable('Try `strings` first.'), /Try strings first\./);
+  for (const code of ['cat flag.txt', 'nc 10.0.0.1 1337', '/etc/passwd', 'rm -rf x', 'a;b', 'ls|wc']) {
+    const out = speakable(`Run \`${code}\` now.`);
+    for (const bad of ['cat ', 'nc ', '10.0', 'passwd', 'rm ', 'a;b', 'ls|']) assert.ok(!out.includes(bad), `${code} leaked: ${out}`);
+  }
   const out = speakable('Run `strings -n 8 /home/user/some/long/path/file.bin | grep flag` now.');
   assert.ok(!out.includes('grep'), out);
   assert.match(out, /on screen/);
@@ -52,4 +56,10 @@ test('empty and code-only replies do not crash', () => {
 test('sentences split for streaming speech', () => {
   assert.deepEqual(sentences('One. Two? Three! Four'), ['One.', 'Two?', 'Three!', 'Four']);
   assert.deepEqual(sentences(''), []);
+});
+
+test('addresses, short paths and tilde-fenced code are not read out', () => {
+  const out = speakable('The host 192.168.1.20:8080 serves /etc/passwd and ~/notes.txt.\n~~~\nsecret dump\n~~~');
+  for (const bad of ['192.168', '8080', 'passwd', 'notes.txt', 'secret dump']) assert.ok(!out.includes(bad), `${bad} leaked: ${out}`);
+  assert.match(out, /an address/);
 });
