@@ -516,6 +516,12 @@ fn private_folder() -> Result<PathBuf> {
 
 /// Ask Claude Code, with every tool and customisation switched off.
 pub fn claude(request: &Request, on_text: &mut dyn FnMut(&str)) -> Result<String> {
+    claude_with("claude", request, on_text)
+}
+
+/// The same, with the program named (so a test can stand in for it). The answer is passed on as it is written,
+/// not when the program exits: a spoken reply starts at the first sentence instead of after the last.
+fn claude_with(program: &str, request: &Request, on_text: &mut dyn FnMut(&str)) -> Result<String> {
     let mut content = vec![json!({"type": "text", "text": request.prompt})];
     if let Some(jpeg) = &request.image {
         content.push(json!({"type": "image", "source": {
@@ -527,9 +533,9 @@ pub fn claude(request: &Request, on_text: &mut dyn FnMut(&str)) -> Result<String
     let mut command = Command::new("timeout");
     command
         // `--foreground` keeps Claude in this process group, so it is stopped with us.
-        .args(["--foreground", "600", "claude", "-p", "--safe-mode", "--tools", ""])
+        .args(["--foreground", "600", program, "-p", "--safe-mode", "--tools", ""])
         .args(["--strict-mcp-config", "--input-format", "stream-json"])
-        .args(["--output-format", "stream-json", "--verbose"])
+        .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"])
         .args(["--no-session-persistence", "--system-prompt", &request.system])
         .current_dir(&folder)
         .stdin(Stdio::piped())
@@ -552,33 +558,54 @@ pub fn claude(request: &Request, on_text: &mut dyn FnMut(&str)) -> Result<String
             std::thread::sleep(Duration::from_millis(50));
         }
     });
-    let output = child.wait_with_output();
+    // Read the answer line by line while Claude works. The error stream is read on its own thread so that
+    // neither pipe can fill up and stall the other.
+    let mut stderr = child.stderr.take().expect("piped");
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+        text
+    });
+    let stdout = child.stdout.take().expect("piped");
+    let (mut result, mut streamed) = (None::<Value>, false);
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
+        let Ok(line) = line else { break };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        match v["type"].as_str() {
+            Some("stream_event") => {
+                let delta = &v["event"]["delta"];
+                if v["event"]["type"] == "content_block_delta" && delta["type"] == "text_delta" {
+                    if let Some(piece) = delta["text"].as_str() {
+                        streamed = true;
+                        on_text(piece);
+                    }
+                }
+            }
+            Some("result") => result = Some(v),
+            _ => {}
+        }
+    }
+    let _ = child.wait();
     finished.store(true, Ordering::SeqCst);
     let _ = watcher.join();
     process::unregister(group);
     let _ = writer.join();
     let _ = std::fs::remove_dir_all(&folder);
-    let output = output?;
+    let why = errors.join().unwrap_or_default();
     if request.cancel.load(Ordering::SeqCst) {
         return Err("stopped".into());
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let result = stdout
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|v| v["type"] == "result");
     match result {
         Some(v) if v["is_error"] != true => {
             let text = v["result"].as_str().ok_or("Claude returned no text")?.to_string();
-            on_text(&text);
+            if !streamed {
+                on_text(&text); // this version of Claude Code sent no partial pieces: the whole answer at the end
+            }
             Ok(text)
         }
         Some(v) => Err(format!("Claude: {}", v["result"].as_str().unwrap_or("error")).into()),
-        None => {
-            let why = String::from_utf8_lossy(&output.stderr);
-            Err(format!("Claude Code failed: {}", crate::memory::shorten(why.trim(), 500)).into())
-        }
+        None => Err(format!("Claude Code failed: {}", crate::memory::shorten(why.trim(), 500)).into()),
     }
 }
 
@@ -588,6 +615,30 @@ mod tests {
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    #[test]
+    fn claude_is_passed_on_as_it_is_written_not_when_it_ends() {
+        let dir = temp_dir("fake-claude");
+        let script = dir.join("claude");
+        // Two pieces a moment apart, then the result: what Claude Code prints with partial messages on.
+        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null &\nprintf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello \"}}}'\nsleep 1\nprintf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"there.\"}}}'\nprintf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"Hello there.\"}'\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let mut seen: Vec<(String, Duration)> = vec![];
+        let text = claude_with(script.to_str().unwrap(), &test_request(Arc::new(AtomicBool::new(false))), &mut |t| seen.push((t.to_string(), started.elapsed()))).unwrap();
+        assert_eq!(text, "Hello there.");
+        assert_eq!(seen.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["Hello ", "there."]);
+        assert!(seen[0].1 < Duration::from_millis(800), "the first piece came only when the program ended: {:?}", seen[0].1);
+        // A version that sends no partial pieces still gets the whole answer, once.
+        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null &\nprintf '%s\\n' '{\"type\":\"result\",\"is_error\":false,\"result\":\"All at once.\"}'\n").unwrap();
+        let mut pieces = vec![];
+        claude_with(script.to_str().unwrap(), &test_request(Arc::new(AtomicBool::new(false))), &mut |t| pieces.push(t.to_string())).unwrap();
+        assert_eq!(pieces, ["All at once."]);
+        // A failure still says why.
+        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null &\necho 'no login' >&2\nexit 3\n").unwrap();
+        let err = claude_with(script.to_str().unwrap(), &test_request(Arc::new(AtomicBool::new(false))), &mut |_| {}).unwrap_err().to_string();
+        assert!(err.contains("no login"), "{err}");
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         static COUNT: AtomicU64 = AtomicU64::new(0);

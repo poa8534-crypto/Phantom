@@ -152,7 +152,12 @@ impl Voice {
                     let heard = event["event"] == "wake";
                     let _ = window.emit("voice", event);
                     if heard {
-                        let focused = window.get_webview_window("main").and_then(|w| w.is_focused().ok()).unwrap_or(false);
+                        // In front means: focused, shown and not minimised. A window can keep "focus" while hidden behind
+                        // others or on another desktop; then the floating orb is what is wanted.
+                        let focused = window
+                            .get_webview_window("main")
+                            .map(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+                            .unwrap_or(false);
                         if focused {
                             note("wake: the main window is in front, so the in-app screen is used, not the overlay");
                         } else {

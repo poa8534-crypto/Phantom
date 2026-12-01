@@ -126,18 +126,17 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   const scheduleRearm = useCallback(() => {
     if (!alwaysOnRef.current) return;
     if (rearmTimer.current !== null) clearTimeout(rearmTimer.current);
+    // Never give up while the switch is lit: after the quick tries, keep trying once a minute (a headset that is
+    // switched on again later comes back by itself).
     const delays = [1500, 3000, 6000, 12000, 20000];
     const tries = rearmTries.current;
-    if (tries >= delays.length) {
-      notice.current('Could not get the microphone back. Turn "Hey Jarvis" off and on to try again.');
-      return;
-    }
+    if (tries === delays.length) notice.current('Still looking for the microphone. It will reconnect by itself when the headset is back.');
     rearmTries.current = tries + 1;
     rearmTimer.current = setTimeout(() => {
       rearmTimer.current = null;
       if (alwaysOnRef.current && !state.current.voiceOn) send({ cmd: 'arm' });
       else if (alwaysOnRef.current) scheduleRearm(); // in a conversation: try again afterwards
-    }, delays[tries]);
+    }, delays[Math.min(tries, delays.length - 1)] * (tries >= delays.length ? 3 : 1));
   }, [send]);
 
   // Say one sentence at the pace of its mood, and let the orb take that colour.

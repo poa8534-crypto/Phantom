@@ -370,6 +370,7 @@ class Speaker:
         import chimes
 
         target = pick_sink(self.address)
+        self.ended_at = time.monotonic() + 0.9  # while the chime plays, and a moment after, the room echo is not you
         try:
             tone = chimes.render(CHIME_SOUND)
             p = subprocess.Popen(["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(chimes.RATE), "--channels", "1", "--format", "s16", "-"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -772,9 +773,9 @@ class WakeWord:
 
     phrase = "hey jarvis"
     CHUNK = 1280  # 80 ms at 16 kHz: what the model takes at a time
-    THRESHOLD = float(os.environ.get("CTFDECK_WAKE_THRESHOLD", "0.5"))
+    THRESHOLD = float(os.environ.get("CTFDECK_WAKE_THRESHOLD", "0.4"))
     HITS = 2  # chunks in a row above the threshold: one blip is not a call...
-    FIRE_NOW = 0.8  # ...unless it is a clear one: a quick "hey jarvis" can peak for a single chunk
+    FIRE_NOW = 0.65  # ...unless it is a clear one: a quick "hey jarvis", or just "jarvis", can peak for a single chunk
 
     def __init__(self) -> None:
         import warnings
@@ -785,6 +786,9 @@ class WakeWord:
 
         self.path = Path(openwakeword.__file__).parent / "resources" / "models" / "hey_jarvis_v0.1.onnx"
         self.model = self._make()
+        self._spare = None  # a fresh model, built ahead of time in the background (loading takes about 150 ms)
+        self._spare_lock = threading.Lock()
+        self._prepare()
         self.buf = np.zeros(0, dtype=np.int16)
         self.hits = 0
         self.debug = os.environ.get("CTFDECK_WAKE_DEBUG") == "1"
@@ -794,6 +798,19 @@ class WakeWord:
         from openwakeword.model import Model
 
         return Model(wakeword_model_paths=[str(self.path)])
+
+    def _prepare(self) -> None:
+        """Build the next fresh model in the background, so that a reset never loads one on the microphone thread."""
+
+        def build() -> None:
+            try:
+                fresh = self._make()
+                with self._spare_lock:
+                    self._spare = fresh
+            except Exception:  # noqa: BLE001 - reset() falls back to building one itself
+                pass
+
+        threading.Thread(target=build, name="wake-spare", daemon=True).start()
 
     def flush(self) -> None:
         """Drop audio waiting to be analysed. Cheap."""
@@ -808,7 +825,10 @@ class WakeWord:
         its memory, and the moment listening resumes it fires on its own echo. A fresh model has no memory.
         """
         self.flush()
-        self.model = self._make()
+        with self._spare_lock:
+            fresh, self._spare = self._spare, None
+        self.model = fresh if fresh is not None else self._make()  # the spare is normally ready: no stall
+        self._prepare()
 
     def feed(self, frame: np.ndarray) -> float | None:
         """Hand over audio. Returns the score when the phrase was just heard."""

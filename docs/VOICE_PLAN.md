@@ -17,6 +17,9 @@ The goal in one sentence: **it should feel like talking to a person, not to a ro
 | R8 | Everything stays on this computer. Nothing is recorded or kept before the wake phrase. | holds |
 | R9 | Voice never approves or runs a command. The student approves in the interface. | holds |
 
+| R10 | **Next:** turn it into a really powerful voice command tool that is connected to the internet. | not started: needs a design first (section 11) |
+| R11 | It should wake on alternatives such as "Hey Jarvis", "Hi/Okay/Yo Jarvis" and just "Jarvis". | built and measured (section 11); a lone "Hey!" is NOT possible, see there |
+
 Rule: new asks are appended here with a number and committed.
 
 ## 2. How it works today
@@ -138,3 +141,9 @@ P4 ("Hey Jarvis" while it speaks): a reply is only ever spoken during a conversa
 Verified by scripts, with no microphone and no sound (a WAV file stands in for the microphone): interruption timing (about 0.46 to 0.49 s from the first word to the stop), that a cough does not interrupt, that the whole of what you say while cutting in is heard and its end reported, the order of events, reply streaming in any cut of pieces, the backend cancel (its command path and that it never raises the tools' stop flag), the echo canceller's lifecycle, the tuning recorder and scorer.
 
 NOT verified, because it needs you, your headset and a room: how it feels live; whether the headset's own voice leaks into its microphone and makes it cut itself off (the knobs are `INTERRUPT_FRAMES` and the 0.8 speech threshold in `voice/worker.py`); how many decibels of echo the canceller removes on speakers; the scores of the tuning scorer on your voice (the numbers seen so far came from a generated voice and say nothing about yours). P4 is covered by reasoning and the self-test of the wake-phrase prefix, not by its own test.
+
+## 11. Wake phrases, and Gemini's audit (1 Dec)
+
+Measured with generated voices (`voice/bench/wake_variants.py`, four voices, at -20 and -33 dBFS): "Hey / Hi / Okay / Yo Jarvis" fire for 4 of 4 voices, in every case. A bare "Jarvis" fires for 3 of 4 (the model learned "hey jarvis"; the name alone is weaker, and a British voice scores only 0.1 to 0.4). A lone "Hey!" or "Hey" scores 0.08 to 0.26: the model only knows the name, and "hey" alone would also fire on a large share of ordinary speech, so it is not offered. The thresholds were lowered (0.5 to 0.4, fire-now 0.8 to 0.65) after checking that the highest score on 19 things that are not calls is 0.21; nothing that is not a call fires. If it fires too often in your room, set `CTFDECK_WAKE_THRESHOLD=0.5`. A custom wake word model (for example a plain "Jarvis" or any name you like) could be trained later with openWakeWord's own tools.
+
+From Gemini's report (`~/Desktop/ctfdeck-architecture-and-voice-report.md`), done: the wake model is no longer reloaded on the microphone thread (a reset takes 5 ms instead of 150 ms); the chime counts as the speaker's own sound; the overlay is used unless the window is focused AND visible AND not minimised; the microphone retry never gives up while the switch is lit (once a minute after the quick tries); Claude's answer is passed on as it is written (so a spoken reply starts at the first sentence; tested with a fake program and checked once against the real Claude Code). Not done from that report, as they are large and separate: the backend lock/concurrency redesign, generated TypeScript types, the redirect check in the web request lab (a real security gap worth doing next), the fixed 64-slot process registry, log rotation, splitting `worker.py`. P4 and P5 in that report were out of date; both are done (section 9).
