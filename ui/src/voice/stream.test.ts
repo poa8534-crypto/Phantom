@@ -48,3 +48,49 @@ test('an empty or code-only reply says nothing, and does not crash', () => {
 test('a reply that never ends a sentence is still spoken when it finishes', () => {
   assert.deepEqual(feed(['Just a short answer']).all, ['Just a short answer']);
 });
+
+// Cases found in review: a boundary that moves when the next piece arrives, and a command split across pieces.
+test('a decimal split across pieces is not a sentence end, and nothing is lost', () => {
+  const { all } = feed(['Version 2.', '5 is vulnerable. Upgrade it.']);
+  assert.deepEqual(all, ['Version 2.5 is vulnerable.', 'Upgrade it.']);
+});
+
+test('inline code split across pieces is never spoken', () => {
+  const { all } = feed(['Run `cat flag.', 'txt` to see it. Then stop.']);
+  for (const spoken of all) assert.ok(!/flag\.|txt|cat flag/.test(spoken), spoken);
+  assert.ok(all.includes('Then stop.'));
+});
+
+test('an address split across pieces is said as an address, never as a fragment', () => {
+  const { all } = feed(['Send it to 10.0.0.', '1 now. Done.']);
+  assert.deepEqual(all, ['Send it to an address now.', 'Done.']);
+});
+
+test('indented code that was never fenced is not spoken', () => {
+  const { all } = feed(['Try this:\n\n    nmap -sV 10.0.0.5\n\nThen read it.']);
+  for (const spoken of all) assert.ok(!/nmap|sV/.test(spoken), spoken);
+  assert.ok(all.includes('Then read it.'));
+  assert.ok(all.includes('There is more on screen.'));
+});
+
+test('every way of cutting the pieces gives the same sentences as the whole reply', () => {
+  const reply = 'First, look at the header. It says version 2.5 of the server!\n\nIs it patched? Run `strings` next.\n\n```run\nstrings -n 8 file.bin\n```\nThen read the top of the output.';
+  const whole = sentences(speakable(reply));
+  for (const size of [1, 2, 3, 5, 7, 11, 40]) {
+    const { all } = feed(reply.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g'))!);
+    assert.deepEqual(all, whole, `pieces of ${size}`);
+  }
+});
+
+test('a very long reply stops at the cap and says the rest is on screen', () => {
+  const long = Array.from({ length: 80 }, (_, i) => `This is sentence number ${i} of a very long answer.`).join(' ');
+  const { all } = feed([long]);
+  assert.ok(all.join(' ').length < 800);
+  assert.equal(all[all.length - 1], 'The rest is on screen.');
+});
+
+test('the stored text finishes what the pieces left out', () => {
+  const s = new ReplyStream();
+  s.push('Hello there. How are');
+  assert.deepEqual(s.finish('Hello there. How are you today?'), ['How are you today?']);
+});

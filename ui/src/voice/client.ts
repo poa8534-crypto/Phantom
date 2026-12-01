@@ -38,7 +38,7 @@ export type VoiceCommand =
   | { cmd: 'speak'; id: number; text: string; speed?: number }
   | { cmd: 'speak_end'; id: number }
   | { cmd: 'stop_speaking' }
-  | { cmd: 'barge_in'; on: boolean }
+  | { cmd: 'barge_in'; on: boolean; force?: boolean }
   | { cmd: 'quit' };
 
 export interface VoiceStatus {

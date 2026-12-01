@@ -11,7 +11,8 @@ import type { ChatMessage } from '../types';
 
 interface Options {
   /** Send a question to the assistant. Resolves false if it could not be sent. */
-  onAsk: (text: string) => Promise<boolean>;
+  /** Ask the assistant. `onStart` is called right before the question is really sent, so replies of an older question are not mistaken for this one's. */
+  onAsk: (text: string, onStart: () => void) => Promise<boolean>;
   /** Show a message to the user. */
   onNotice: (message: string) => void;
   /** The open challenge, and its conversation, to find the reply to speak. */
@@ -40,6 +41,15 @@ interface Waiting {
   challengeId: string;
   /** The last message before the question; the answer is the first agent message after it. */
   lastId: string;
+}
+
+/** The owner ticked the interrupt box themselves (a wired headset, say): trust it even where no headset was detected. */
+function bargeForced(): boolean {
+  try {
+    return localStorage.getItem('ctfdeck.bargeIn') === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function useVoice({ onAsk, onNotice, challengeId, messages, working, level, onCancelReply }: Options) {
@@ -77,11 +87,12 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
 
   const state = useRef(turn);
   const waiting = useRef<Waiting | null>(null);
-  const speechId = useRef(0);
+  // Ids of spoken replies only ever grow, even across a reload of the window (the worker outlives it).
+  const speechId = useRef(Math.floor(Date.now() / 1000));
   // The reply being spoken as it is written, and what the owner heard of the last one that was cut off.
   const stream = useRef<ReplyStream | null>(null);
   const streamId = useRef(0);
-  const cutNote = useRef('');
+  const cutNote = useRef<{ text: string; at: number; challengeId: string } | null>(null);
   const cancelReply = useRef(onCancelReply);
   cancelReply.current = onCancelReply;
   const workingNow = useRef(working);
@@ -161,12 +172,16 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           setHeard(a.text);
           const { challengeId: id, messages: now } = here.current;
           waiting.current = { challengeId: id, lastId: now[now.length - 1]?.id ?? '' };
-          // Speak the answer as it is written, one reply per id.
-          stream.current = new ReplyStream();
+          // Speak the answer as it is written, one reply per id. The stream is created when the question is really
+          // sent (below): pieces that arrive before that belong to an older reply and are ignored.
+          stream.current = null;
+          firstPiece.current = false;
           streamId.current = ++speechId.current;
-          // If the last answer was cut off, the assistant is told what was actually heard of it.
+          // If the last answer was cut off, the assistant is told what was actually heard of it: only if it was
+          // recent and in this same conversation, and only as plain words (no brackets, quotes or code).
           const note = cutNote.current;
-          cutNote.current = '';
+          cutNote.current = null;
+          const heardBefore = note && Date.now() - note.at < 120_000 && note.challengeId === id ? note.text : '';
           // If the answer is slow to start, say something short rather than leave silence (a person would).
           clearAck();
           ackTimer.current = setTimeout(() => {
@@ -176,8 +191,10 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
               send({ cmd: 'speak', id: streamId.current, text, speed: 1.05 });
             }
           }, 700);
-          const prompt = note ? `[You were interrupted while saying: \u201c${note}\u201d]\n${a.text}` : a.text;
-          ask.current(prompt).then((ok) => {
+          const prompt = heardBefore ? `[You were interrupted while saying: \u201c${heardBefore}\u201d]\n${a.text}` : a.text;
+          ask.current(prompt, () => {
+            stream.current = new ReplyStream();
+          }).then((ok) => {
             if (!ok) {
               waiting.current = null;
               stream.current = null;
@@ -241,17 +258,24 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         case 'speech_start':
           d({ type: 'tts-start', at });
           break;
-        case 'interrupted':
+        case 'interrupted': {
           // You cut in. The worker has already stopped talking and told us what had been said.
-          clearAck();
-          cutNote.current = e.spoken_text;
-          stream.current = null; // do not speak the rest of that reply
-          waiting.current = null; // nor the stored copy of it when it arrives
-          // Stop writing the rest of it. Only the reply is cancelled, so a running command is never affected.
-          cancelReply.current();
+          // Only the reply it was speaking now is affected; an interruption of an older one is ignored here.
+          if (e.id === streamId.current || e.id === 0) {
+            clearAck();
+            const words = e.spoken_text.replace(/[\[\]\u201c\u201d"`\n\r]+/g, ' ').replace(/\s+/g, ' ').trim().slice(-300);
+            cutNote.current = words ? { text: words, at: Date.now(), challengeId: here.current.challengeId } : null;
+            stream.current = null; // do not speak the rest of that reply
+            // Stop it being written only while it is still being written. (Only the reply is cancelled, so a
+            // running command or agent is never affected.)
+            if (waiting.current !== null) cancelReply.current();
+            waiting.current = null; // nor speak the stored copy of it when it arrives
+          }
           d({ type: 'interrupted', at });
           break;
+        }
         case 'speech_end':
+          if (e.interrupted) break; // 'interrupted' already told the turn what happened
           // While the answer is still coming, an acknowledgement ending is not the end of the turn.
           d(waiting.current !== null ? { type: 'filler-end', at } : { type: 'tts-end', at });
           break;
@@ -353,7 +377,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     stream.current = null;
     if (live && live.started && !reply.isError) {
       // It was spoken as it arrived: only the rest (and the pointer to what is on screen) is left.
-      const rest = live.finish();
+      const rest = live.finish(reply.text);
       for (const part of rest) speakPart(streamId.current, part);
       send({ cmd: 'speak_end', id: streamId.current });
       if (live.count === 0) dispatchRef.current({ type: 'no-speech' });
@@ -397,7 +421,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     heardSomething.current = false;
     // 'start' first: it launches the worker. A setting sent before it would have nothing to reach.
     send({ cmd: 'start' });
-    send({ cmd: 'barge_in', on: bargeIn });
+    send({ cmd: 'barge_in', on: bargeIn, force: bargeForced() });
     // Silence for the first seconds usually means the wrong microphone, not a quiet room.
     setTimeout(() => {
       if (state.current.voiceOn && !heardSomething.current) {
@@ -454,7 +478,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       } catch {
         /* storage unavailable */
       }
-      send({ cmd: 'barge_in', on });
+      send({ cmd: 'barge_in', on, force: on });  // ticking it yourself means: even without a detected headset
     },
     [send],
   );

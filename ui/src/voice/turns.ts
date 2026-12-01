@@ -220,7 +220,8 @@ export function step(state: TurnState, ev: TurnEvent, cfg: TurnConfig = DEFAULT_
       const m: TurnMetrics = { ...s.metrics };
       if (s.firstTokenAt !== undefined) m.ttsFirstAudioMs = ev.at - s.firstTokenAt;
       if (s.speechEndedAt !== undefined) m.totalMs = ev.at - s.speechEndedAt;
-      s = { ...s, phase: 'speaking', metrics: m, interruptingSince: undefined, questionPending: false, waitingSince: undefined };
+      // If you have started talking, your turn is not overwritten by a sentence that was already on its way.
+      s = { ...s, phase: s.phase === 'hearing' ? 'hearing' : 'speaking', metrics: m, interruptingSince: undefined, questionPending: s.phase === 'hearing' ? s.questionPending : false, waitingSince: s.phase === 'hearing' ? s.waitingSince : undefined };
       break;
     }
     case 'filler-end':

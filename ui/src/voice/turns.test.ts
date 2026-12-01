@@ -234,3 +234,18 @@ test('an acknowledgement that ends before the answer returns to waiting, not to 
   // The wake-up session must not time out while the answer is still being worked out.
   assert.deepEqual(run([{ type: 'tick', at: 3000 + 20_000 }], waiting).actions.filter((a) => a.type === 'end-session'), []);
 });
+
+test('a sentence that was already on its way does not overwrite your turn when you have started talking', () => {
+  const speaking = run([
+    on,
+    { type: 'vad', speaking: true, at: 0 },
+    { type: 'vad', speaking: false, at: 900 },
+    { type: 'tick', at: 1300 },
+    { type: 'transcript', text: 'hi', final: true, at: 1600 },
+    { type: 'tts-start', at: 2300 },
+  ]).state;
+  const hearing = run([{ type: 'interrupted', at: 2800 }], speaking).state;
+  assert.equal(hearing.phase, 'hearing');
+  const after = run([{ type: 'tts-start', at: 200 }], hearing).state;
+  assert.equal(after.phase, 'hearing');
+});

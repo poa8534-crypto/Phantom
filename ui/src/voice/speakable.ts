@@ -16,6 +16,8 @@ const URL = /\bhttps?:\/\/[^\s)]+/g;
 const LONG_VALUE = /(?<![A-Za-z0-9+/_=-])(?:[A-Fa-f0-9]{16,}|[A-Za-z0-9+/_-]{28,}={0,2})(?![A-Za-z0-9+/_-])/g;
 const PATH = /(?:^|\s)(?:\/|~\/|\.\/)[^\s]{2,}/g;
 const ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b/g;
+// A line indented four spaces or a tab that is not a list item: code that was never fenced.
+const INDENTED_CODE = /^(?: {4,}|\t)(?![-*+]\s|\d+[.)]\s)\S.*$/gm;
 // One bare word, such as a tool name. Anything else in backticks is code and stays on screen.
 const BARE_WORD = /^[A-Za-z][A-Za-z0-9_-]{1,20}$/;
 
@@ -28,6 +30,11 @@ export function speakable(reply: string, opts: { pointers?: boolean } = {}): str
   let text = reply.replace(FENCE, (_all, lang: string) => {
     if (lang === 'run') hasCommand = true;
     else hasCode = true;
+    return ' ';
+  });
+  // Code indented four spaces (or a tab) is code too, unless it is a nested list item.
+  text = text.replace(INDENTED_CODE, () => {
+    hasCode = true;
     return ' ';
   });
 
@@ -66,7 +73,22 @@ export function speakable(reply: string, opts: { pointers?: boolean } = {}): str
   return text;
 }
 
-/** Sentences, so speech can start before the whole reply is written. */
+/** The short sentence that points at what is on screen, or '' when everything was spoken. */
+export function screenPointer(reply: string): string {
+  let hasCommand = false;
+  let hasCode = false;
+  const rest = reply.replace(FENCE, (_all, lang: string) => {
+    if (lang === 'run') hasCommand = true;
+    else hasCode = true;
+    return ' ';
+  });
+  if (INDENTED_CODE.test(rest)) hasCode = true;
+  INDENTED_CODE.lastIndex = 0;
+  if (hasCommand) return 'I suggest a command. It is on screen for you to approve.';
+  return hasCode ? 'There is more on screen.' : '';
+}
+
+/** Sentences, so speech can start before the whole reply is written. A full stop inside 2.5 or 10.0.0.1 is not an end. */
 export function sentences(text: string): string[] {
-  return (text.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) ?? []).map((s) => s.trim()).filter(Boolean);
+  return (text.match(/.+?[.!?]+(?=\s|$)|.+$/gs) ?? []).map((s) => s.trim()).filter(Boolean);
 }

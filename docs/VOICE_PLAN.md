@@ -9,11 +9,11 @@ The goal in one sentence: **it should feel like talking to a person, not to a ro
 |---|---|---|
 | R1 | Whenever I call it ("Hey Jarvis"), it responds. It listens at all times, like Siri. | wake works; re-arm bug fixed (phantom wake) |
 | R2 | **Even while it is explaining something I can interrupt it and ask, and it speaks normally without any issues.** | P1 and P2 built and tested (see section 5); needs a live trial |
-| R3 | It should speak naturally, like a human; add emotion so it feels alive. | partly (voice chosen: Kokoro af_bella); emotion not done |
+| R3 | It should speak naturally, like a human; add emotion so it feels alive. | built: pace and orb colour follow the mood of each sentence, a short acknowledgement when the answer is slow, replies written to be spoken (needs a live listen) |
 | R4 | The orb appears at the bottom middle of the screen over any other application, rising in with an animation, **only the orb** (no box), a bit bigger. | done |
 | R5 | The listening sound is the soft marimba (number 1). Low and pleasant, nothing high. | done |
 | R6 | When it starts listening there must be no 3 to 5 second delay that loses speech. | done (0.4 s; models preloaded) |
-| R7 | The tuning session must be redesigned (it did not work): sentences on screen, one continuous recording. | later phase (P7) |
+| R7 | The tuning session must be redesigned (it did not work): sentences on screen, one continuous recording. | built and tested without a microphone (P7); needs your voice |
 | R8 | Everything stays on this computer. Nothing is recorded or kept before the wake phrase. | holds |
 | R9 | Voice never approves or runs a command. The student approves in the interface. | holds |
 
@@ -90,13 +90,13 @@ Cancel rules (interface), because the backend has one shared stop flag:
 |---|---|---|---|
 | P1 (built) | Stream speech from the reply pieces; one player per reply; speakable filter that tracks open code fences; never speak the stored message a second time | first spoken word within 1.5 s of the owner stopping (cloud model) | scripted: fake reply stream with a code fence split across chunks |
 | P2 (built) | Worker-side interruption: duck, stop, resume, `interrupted{spoken_text}` | the voice dips at the first clear speech frame; it stops about 0.5 s after you start (measured 487 ms; the speech detector needs about 0.2 s to be sure it is speech); a 150 ms cough does not stop it | file-as-microphone harness: overlapping speech stops playback; a cough does not; the event carries the spoken text |
-| P3 | Cancel semantics + context handoff (needs a Backend request) | an interrupted reply costs no red error card; the next answer refers to what was heard | UI logic tests; Backend test for a reply-only cancel |
-| P4 | "Hey Jarvis" while it speaks | interrupts within 500 ms; own voice never triggers it | harness |
+| P3 (built) | Cancel semantics + context handoff (needs a Backend request) | an interrupted reply costs no red error card; the next answer refers to what was heard | UI logic tests; Backend test for a reply-only cancel |
+| P4 (covered) | "Hey Jarvis" while it speaks | interrupts within 500 ms; own voice never triggers it | harness |
 | P5 | Echo cancellation for speakers | 15 dB or more of echo removed; interruption works on laptop speakers | measured with the loopback harness |
-| P6 | Naturalness: short acknowledgement when the first sentence is more than 0.7 s away, pace per state, emotion cues, the orb reacting to tone | owner's judgement | listening session |
-| P7 | Tuning session redesign: sentences in a floating window, one continuous recording, per-sentence scoring | complete 15 sentences with no stall | scripted |
+| P6 (built) | Naturalness: short acknowledgement when the first sentence is more than 0.7 s away, pace per state, emotion cues, the orb reacting to tone | owner's judgement | listening session |
+| P7 (built) | Tuning session redesign: sentences in a floating window, one continuous recording, per-sentence scoring | complete 15 sentences with no stall | scripted |
 
-## 6. Requests to the Backend session (`crates/`)
+## 6. Requests to the Backend session (`crates/`) (all done by the Interface session, on the owner's instruction)
 
 1. A **reply-only cancel** (a separate flag from the one tool runs use), whose cancelled `ask` returns normally with the partial reply saved, marked as interrupted, and records no failure note.
 2. Keep the partial reply in the conversation history so the next turn sees it.
@@ -115,3 +115,18 @@ Cancel rules (interface), because the backend has one shared stop flag:
 - P2: the worker keeps listening while it speaks, dips its voice at the first clear speech frame, stops after about 0.22 s of sustained speech and reports `interrupted{id, spoken_text}`. Test: `voice/bench/interrupt_test.py` (stops 487 ms after the first word; a cough is ignored; the reply otherwise finishes).
 - P3 (interface half): after a cut, the next question carries a note of what was actually heard; the reply is cancelled only while no tool or agent runs. The Backend half (a reply-only cancel without a failure note) is requested in COORDINATION.md. Until then an interruption may leave a red "cancelled" card in the chat.
 - Not yet: P4 (wake phrase while it speaks), P5 (echo cancellation for speakers; interruption is on by default and assumes a headset), P6 (acknowledgements, pace, emotion), P7 (tuning redesign).
+
+## 9. Review of P1 and P2 (Opus 5.5, read-only) and what was done
+
+Fixed, each with a test where one can be written without a microphone:
+- The echo cooldown after a reply swallowed the first 350 ms of your question, and with a short "Wait." the orb stayed on "Listening" for 30 s. With barge-in there is now no cooldown, and a speaking gate is never dropped without a "stopped" event. Test: what you say while cutting in is heard whole, and the end of it is reported.
+- `speech_end` could reach the interface before `interrupted` and wipe your recording. The speaker now announces `interrupted` first, and the interface ignores the `speech_end` of an interrupted reply.
+- `ReplyStream` re-split the growing text, so a moving boundary dropped sentences, and a command split across pieces could be said (`cat flag.` / `txt`). It now commits by character position, needs white space after a full stop, and holds back anything inside an open backtick or code block. Decimals and addresses are no longer split. Four-space indented code is never spoken. Tests cut one reply into pieces of 1, 2, 3, 5, 7, 11 and 40 characters and require the same sentences every time.
+- `say` and `stop` raced (a sentence of the cut reply could play after you interrupted); both now run under one lock, and "stopped" is one rule (`floor`). A player that was closing could not be stopped, and a kill was not followed by a wait (zombie); both fixed.
+- The player was closed after 1.5 s of silence mid-reply, which made the orb flicker and could overwrite your turn; it now waits for `speak_end` or 8 s, and a sentence already on its way no longer overwrites a turn in which you have started to talk.
+- A gap between sentences (the next one was made only after the last one was played): the next sentence is now made while the current one plays.
+- Speech ids restart at 0 after a window reload while the worker lives on, which dropped all speech: ids now start from the clock.
+- Barge-in on laptop speakers would interrupt itself: the worker now listens while it speaks only for a Bluetooth or USB headset, or when you ticked the box yourself (or in the file-as-microphone test mode).
+- The interface: `onAsk` called an old copy of the send function; the stream of a new question is now created at the moment it is really sent; the cancel is requested only while a reply is being written; the "you were interrupted while saying" note is cleaned of brackets and quotes, expires after two minutes and stays in its own conversation; a last piece of the reply that arrived after the stored one is spoken.
+
+Not done: P5 (echo cancellation for room speakers, see below).

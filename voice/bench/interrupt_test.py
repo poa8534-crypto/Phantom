@@ -63,11 +63,21 @@ def run(kind: str) -> dict:
     p = subprocess.Popen([sys.executable, worker.__file__], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env)
     events: list[tuple[float, dict]] = []
     t0 = [0.0]
-    threading.Thread(target=lambda: [events.append((time.monotonic() - t0[0], json.loads(l))) for l in p.stdout if l.startswith("{")], daemon=True).start()
 
     def send(o: dict) -> None:
         p.stdin.write(json.dumps(o) + "\n")
         p.stdin.flush()
+
+    def read() -> None:
+        for line in p.stdout:
+            if not line.startswith("{"):
+                continue
+            e = json.loads(line)
+            events.append((time.monotonic() - t0[0], e))
+            if e.get("event") == "vad" and e.get("speaking") is False:
+                send({"cmd": "finish"})  # what the interface does after a moment of silence
+
+    threading.Thread(target=read, daemon=True).start()
 
     start = time.monotonic()
     while time.monotonic() - start < 60 and not any(e.get("event") == "ready" for _, e in events):
@@ -103,6 +113,12 @@ def main() -> int:
         check("it reports what it had actually said", bool(said) and r["text"].startswith(said[:20]) and len(said) < len(r["text"]), f"({said[:70]!r}...)")
         ends = [e2 for _, e2 in ev if e2.get("event") == "speech_end"]
         check("the reply is reported as cut off", any(x.get("interrupted") for x in ends))
+        names = [e2.get("event") for _, e2 in ev]
+        check("'interrupted' is announced before the speech ends", names.index("interrupted") < len(names) - 1 and all(not (e2.get("event") == "speech_end" and t2 < t) for t2, e2 in ev if e2.get("id") == 1))
+        heard = " ".join(e2.get("text", "") for t2, e2 in ev if e2.get("event") == "transcript" and t2 >= t).lower()
+        check("what you said while cutting in is heard whole (the start is not lost)", "wait" in heard and "question" in heard, f"({heard!r})")
+        stuck = [e2 for t2, e2 in ev if e2.get("event") == "vad" and e2.get("speaking") is False and t2 >= t]
+        check("the end of your speech is reported (the orb does not stay on 'listening')", bool(stuck))
         check("it then hears you (speech detected)", any(e2.get("event") == "vad" and e2.get("speaking") and t2 >= t - 0.05 for t2, e2 in ev))
 
     r = run("cough")

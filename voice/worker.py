@@ -260,26 +260,33 @@ def load_engine():
 class Speaker:
     """Speaks a reply sentence by sentence through ONE player, and can be interrupted at any moment.
 
-    Sentences of one reply share an id and one player process, so there is no gap between them. The worker
-    keeps track of how much of the reply has actually been said, so that when you cut in, it can report
-    exactly that (the assistant should know what you heard, not what it meant to say).
+    Sentences of one reply share an id and one player process. Two threads work together: one MAKES the next
+    sentence while the other PLAYS the current one, so there is no gap between sentences. The worker keeps
+    track of how much of the reply has actually been said, so that when you cut in it can report exactly that
+    (the assistant should know what you heard, not what it meant to say).
+
+    "Stopped" is one rule: every reply id at or below `floor` has been stopped and never plays again.
     """
 
     DUCK = 0.3  # how quiet it goes the moment it hears you start to talk
-    HOLD = 1.5  # seconds a player waits for the next sentence of a reply before it is closed
+    HOLD = 8.0  # seconds a player waits for the next sentence of an unfinished reply before it is closed
 
     def __init__(self) -> None:
         self.engine = load_engine()
         self.rate = int(self.engine.rate)
-        self.queue: queue.Queue[tuple[int, str, float] | None] = queue.Queue()
-        self.cancel = threading.Event()
-        self.active = False  # a sentence is being made or played now
+        self.queue: queue.Queue[tuple[int, str, float] | None] = queue.Queue()  # waiting to be made
+        self.ready: queue.Queue[tuple[int, str, list]] = queue.Queue(maxsize=2)  # made, waiting to be played
+        self.lock = threading.RLock()
+        self.making = False
+        self.playing = False
+        self.audible_until = 0.0  # sound is still coming out of the headset until about this time
         self.ended_at = 0.0
         self.player: subprocess.Popen | None = None
+        self.closing: subprocess.Popen | None = None  # a player that is draining; stop() can still reach it
         self.player_id = 0
         self.finished: set[int] = set()  # replies whose last sentence has been handed over
         self.latest = 0  # the newest speech id seen
-        self.floor = 0  # ids at or below this were stopped and must not play
+        self.floor = 0  # ids at or below this were stopped and never play
         self.address: str | None = None  # the headset to speak through, when that is what is listening
         self.gain = 1.0  # volume now; moves towards `target_gain` so ducking is smooth, not a click
         self.target_gain = 1.0
@@ -287,23 +294,25 @@ class Speaker:
         self.current = ""  # the sentence being played now
         self.current_started = 0.0
         self.current_seconds = 0.0
-        self.lock = threading.Lock()
         self.last_item = 0.0
+        threading.Thread(target=self._make_loop, name="speaker-make", daemon=True).start()
         threading.Thread(target=self._run, name="speaker", daemon=True).start()
 
     # --- what the owner of this object calls -----------------------------------------------------
 
     def say(self, speech_id: int, text: str, speed: float = 1.0) -> None:
-        # A sentence of a reply that was already stopped must not start talking again.
-        if speech_id <= self.floor:
-            return
-        self.latest = max(self.latest, speech_id)
-        self.cancel.clear()
-        self.queue.put((speech_id, text, min(1.25, max(0.8, speed))))
+        with self.lock:
+            # A sentence of a reply that was already stopped must not start talking again.
+            if speech_id <= self.floor:
+                return
+            self.latest = max(self.latest, speech_id)
+            self.queue.put((speech_id, text, min(1.25, max(0.8, speed))))
 
     def end(self, speech_id: int) -> None:
         """The last sentence of this reply has been handed over; the player may close when it has played it."""
-        self.finished.add(speech_id)
+        with self.lock:
+            if speech_id > self.floor:
+                self.finished.add(speech_id)
 
     def duck(self, on: bool) -> None:
         """Lower the voice (you started to speak) or bring it back (it was only a cough)."""
@@ -311,36 +320,47 @@ class Speaker:
 
     def spoken_text(self) -> str:
         """What has actually been said of the current reply: the finished sentences, and as much of the
-        sentence in progress as the time played allows (by words, in proportion)."""
+        sentence in progress as the time played allows (by words, in proportion; about 0.2 s of what was written
+        to the player is still in its buffer, not yet heard)."""
         parts = list(self.done)
         if self.current and self.current_seconds > 0:
-            frac = min(1.0, max(0.0, (time.monotonic() - self.current_started) / self.current_seconds))
+            frac = min(1.0, max(0.0, (time.monotonic() - self.current_started - 0.2) / self.current_seconds))
             words = self.current.split()
             parts.append(" ".join(words[: int(len(words) * frac)]))
         return " ".join(p for p in parts if p).strip()
 
     def interrupt(self) -> dict:
-        """Stop talking now. Returns what was said, and which reply it was."""
+        """Stop talking now. Reports what was said and which reply it was (BEFORE anything else is announced,
+        so the interface hears 'interrupted' ahead of the speech ending)."""
         info = {"id": self.player_id or self.latest, "spoken_text": self.spoken_text()}
+        emit(event="interrupted", **info)
         self.stop()
         return info
 
     def stop(self) -> None:
-        self.floor = max(self.floor, self.latest)
-        self.cancel.set()
         with self.lock:
-            if self.player and self.player.poll() is None:
-                self.player.kill()
-        try:
-            while True:
-                self.queue.get_nowait()
-        except queue.Empty:
-            pass
+            self.floor = max(self.floor, self.latest)
+            for p in (self.player, self.closing):
+                if p is not None and p.poll() is None:
+                    p.kill()
+            for q in (self.queue, self.ready):
+                try:
+                    while True:
+                        q.get_nowait()
+                except queue.Empty:
+                    pass
+            self.finished = {i for i in self.finished if i > self.floor}
+
+    def in_reply(self) -> bool:
+        """A reply is under way (even if it is silent just now, waiting for its next sentence)."""
+        with self.lock:
+            return self.latest > self.floor and (self.player is not None or not self.queue.empty() or self.making)
 
     def busy(self) -> bool:
-        if self.cancel.is_set():
+        """Sound is being made or is coming out now. Silent gaps inside a reply are not busy."""
+        if self.latest <= self.floor:
             return False  # stopped: do not treat the last moments of its own voice as still speaking
-        return self.active or self.player is not None or not self.queue.empty()
+        return self.making or self.playing or not self.queue.empty() or not self.ready.empty() or time.monotonic() < self.audible_until
 
     def chime(self) -> None:
         """A short, low, soft sound: the microphone is live, you can speak."""
@@ -356,7 +376,35 @@ class Speaker:
         except Exception:  # noqa: BLE001 - a missing chime is not worth an error
             pass
 
-    # --- the speaker's own thread ----------------------------------------------------------------
+    # --- the speaker's own threads ---------------------------------------------------------------
+
+    def _make_loop(self) -> None:
+        """Make the sentences ahead of time, so the next one is ready the moment the last ends."""
+        while True:
+            item = self.queue.get()
+            if item is None:
+                return
+            sid, text, speed = item
+            if sid <= self.floor:
+                continue
+            self.making = True
+            try:
+                chunks: list | None = []
+                for chunk in self.engine.synth(text, speed):
+                    if sid <= self.floor:
+                        chunks = None
+                        break
+                    chunks.append(np.clip(chunk, -1.0, 1.0))
+                while chunks is not None and sid > self.floor:
+                    try:
+                        self.ready.put((sid, text, chunks), timeout=0.2)
+                        break
+                    except queue.Full:
+                        continue
+            except Exception as e:  # noqa: BLE001 - a failed sentence must not end the worker
+                emit(event="error", message=f"speech failed: {e}")
+            finally:
+                self.making = False
 
     def _open(self, speech_id: int) -> None:
         target = pick_sink(self.address)  # looked up each time: a headset's nodes are rebuilt when it changes mode
@@ -366,16 +414,18 @@ class Speaker:
         else:
             cmd = ["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(self.rate), "--channels", "1", "--format", "s16", "--latency", "60ms", "-"]
             out = None
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL)
         with self.lock:
-            self.player = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL)
-        self.player_id = speech_id
+            self.player = proc
+            self.player_id = speech_id
         self.done, self.current = [], ""
-        self.gain = self.target_gain = 1.0
+        self.gain = 1.0 if self.target_gain >= 1.0 else self.gain  # a voice that is ducked stays ducked
         emit(event="speech_start", id=speech_id)
 
     def _close(self, interrupted: bool = False) -> None:
         with self.lock:
             player, self.player = self.player, None
+            self.closing = player
         speech_id = self.player_id
         if player is not None:
             try:
@@ -388,7 +438,13 @@ class Speaker:
                 player.wait(timeout=10)
             except Exception:  # noqa: BLE001
                 player.kill()
-        self.finished.discard(speech_id)
+                try:
+                    player.wait(timeout=2)  # reap it: no zombie
+                except Exception:  # noqa: BLE001
+                    pass
+        with self.lock:
+            self.closing = None
+            self.finished.discard(speech_id)
         self.ended_at = time.monotonic()
         emit(event="speech_level", level=0.0)
         emit(event="speech_end", id=speech_id, interrupted=interrupted)
@@ -396,51 +452,49 @@ class Speaker:
     def _run(self) -> None:
         while True:
             try:
-                item = self.queue.get(timeout=0.3 if self.player is not None else None)
+                item = self.ready.get(timeout=0.3)
             except queue.Empty:
-                # Nothing more to say for now. Close the player when the reply is over, or has stalled.
-                if self.player is not None and (self.player_id in self.finished or time.monotonic() - self.last_item > self.HOLD):
-                    self._close()
-                    self.active = False
+                # Nothing to play just now. Close the player when its reply is over, was stopped, or has stalled.
+                if self.player is not None and not self.making and self.queue.empty():
+                    if self.player_id <= self.floor:
+                        self._close(interrupted=True)
+                    elif self.player_id in self.finished or time.monotonic() - self.last_item > self.HOLD:
+                        self._close()
                 continue
-            if item is None:
-                return
-            speech_id, text, speed = item
-            if self.player is not None and self.player_id != speech_id:
-                self._close()  # a new reply: the old player is finished
-            self.active = True
+            sid, text, chunks = item
+            if sid <= self.floor:
+                continue
+            if self.player is not None and self.player_id != sid:
+                self._close(interrupted=self.player_id <= self.floor)  # a new reply: the old player is finished
+            self.playing = True
             try:
                 if self.player is None:
-                    self._open(speech_id)
-                self._play(text, speed)
+                    self._open(sid)
+                self._play(sid, text, chunks)
             except Exception as e:  # noqa: BLE001 - a failed sentence must not end the worker
                 emit(event="error", message=f"speech failed: {e}")
                 self._close(interrupted=True)
             finally:
                 self.last_item = time.monotonic()
-                self.active = False
-                if self.cancel.is_set() and self.player is not None:
+                self.playing = False
+            if self.player is not None:
+                if self.player_id <= self.floor:
                     self._close(interrupted=True)
-                elif self.player is not None and self.player_id in self.finished and self.queue.empty():
+                elif self.player_id in self.finished and self.queue.empty() and self.ready.empty() and not self.making:
                     self._close()
 
-    def _play(self, text: str, speed: float = 1.0) -> None:
-        """Make one sentence and write it to the player in real time."""
+    def _play(self, sid: int, text: str, chunks: list) -> None:
+        """Write one made sentence to the player in real time."""
         player = self.player
         step = max(1, self.rate // 40)  # 25 ms
-        self.current, self.current_started, self.current_seconds = text, time.monotonic(), 0.0
-        started = time.monotonic()
-        played = 0
-        total = 0
-        for chunk in self.engine.synth(text, speed):
-            pcm_f = np.clip(chunk, -1.0, 1.0)
+        self.current = text
+        for pcm_f in chunks:
             total = len(pcm_f)
             self.current_seconds = total / self.rate
-            self.current_started = time.monotonic()
-            started = self.current_started
+            self.current_started = started = time.monotonic()
             played = 0
             for i in range(0, total, step):
-                if self.cancel.is_set():
+                if sid <= self.floor:
                     return
                 # Ease the volume towards where it should be: lowering the voice should not click.
                 self.gain += (self.target_gain - self.gain) * 0.35
@@ -448,9 +502,11 @@ class Speaker:
                 try:
                     player.stdin.write(piece.tobytes())
                     player.stdin.flush()
-                except (BrokenPipeError, ValueError):
-                    self.cancel.set()
+                except (BrokenPipeError, ValueError, OSError):
+                    with self.lock:
+                        self.floor = max(self.floor, sid)  # the player is gone: the rest of this reply cannot play
                     return
+                self.audible_until = time.monotonic() + 0.35
                 if (played // step) % 2 == 0:  # about 20 a second is plenty for the orb
                     emit(event="speech_level", level=round(level_of(piece / 32768.0), 3))
                 played += len(piece)
@@ -458,7 +514,7 @@ class Speaker:
                 wait = started + played / self.rate - time.monotonic() - 0.06
                 if wait > 0:
                     time.sleep(wait)
-        if not self.cancel.is_set():
+        if sid > self.floor:
             self.done.append(text)
             self.current = ""
 
@@ -696,7 +752,9 @@ class Listener:
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.reset_gate = threading.Event()
-        self.barge_in = True  # a person can be interrupted; the interface turns it off on room speakers
+        self.barge_in = True  # a person can be interrupted ...
+        self.barge_force = False  # ... on a headset (or when the owner insisted); on room speakers it would hear itself
+        self.headset = False  # the microphone in use is a headset's
         self.source: str | None = None
         self.skip_frames = 0  # frames to drop at the start (the pop after a headset changes mode)
         self.address: str | None = None  # the Bluetooth headset in use, if that is the microphone
@@ -721,6 +779,7 @@ class Listener:
             emit(event="error", message="no microphone found")
             return
         self.source = picked[0]
+        self.headset = rank_source(picked[0]) <= 1  # a Bluetooth or USB headset: its voice cannot reach the microphone
         label = picked[1]
         address = bt_address(picked[0]) if picked[0].startswith("bluez_input") else None
         self.address = address
@@ -750,6 +809,11 @@ class Listener:
         timing["setup_ms"] = int((time.monotonic() - t0) * 1000)
         self.thread = threading.Thread(target=self._run, args=(proc, t0, timing), name="listener", daemon=True)
         self.thread.start()
+
+    def can_cut_in(self) -> bool:
+        """Listening while it speaks is only safe when its voice cannot reach the microphone: a headset (or an
+        owner who insisted, or the file-as-microphone test mode). On room speakers it would interrupt itself."""
+        return bool(self.barge_force or self.headset or os.environ.get("CTFDECK_TEST_AUDIO"))
 
     def _open_stream(self) -> subprocess.Popen:
         test_audio = os.environ.get("CTFDECK_TEST_AUDIO")  # tests only: a WAV file in place of the microphone
@@ -870,10 +934,16 @@ class Listener:
                     emit(event="level", level=round(level_of(frame), 3))
 
                 playing = self.speaker is not None and self.speaker.busy()
-                speaking_now = playing or (self.speaker is not None and time.monotonic() - self.speaker.ended_at < ECHO_COOLDOWN_S)
+                full_duplex = self.barge_in and self.can_cut_in()
+                # With barge-in there is no echo cooldown: the first words of a question asked right after it
+                # stops must not be lost. (Half duplex still waits, because a room speaker would be heard as you.)
+                cooling = (not full_duplex) and self.speaker is not None and time.monotonic() - self.speaker.ended_at < ECHO_COOLDOWN_S
+                speaking_now = playing or cooling
                 if speaking_now and self.mode == "talk":
-                    if not self.barge_in:
+                    if not full_duplex:
                         # Half duplex: it does not listen to itself (a room speaker would be heard as you).
+                        if gate.speaking:
+                            emit(event="vad", speaking=False)  # never drop a speaking gate without saying so
                         gate = Gate()
                         onset = quiet = 0
                         with self.lock:
@@ -897,15 +967,16 @@ class Listener:
                         with self.lock:
                             self.utt.push(frame, cut_in)  # the moment it started is kept as the start of what you say
                         if cut_in:
-                            info = self.speaker.interrupt()
-                            emit(event="interrupted", **info)
+                            info = self.speaker.interrupt()  # announces 'interrupted' itself, ahead of the speech ending
                             print(time.strftime("%H:%M:%S") + f" interrupted after: {info['spoken_text'][-60:]!r}", file=sys.stderr, flush=True)
                             gate = Gate()
                             gate.speaking = True  # speech is under way; its end will be reported as usual
                             emit(event="vad", speaking=True)
                             onset = quiet = 0
                         continue
-                    # just after it stopped: the echo of its own voice may still be in the room
+                    # just after it stopped, with barge-in off: the echo of its own voice may still be in the room
+                    if gate.speaking:
+                        emit(event="vad", speaking=False)
                     gate = Gate()
                     continue
 
@@ -938,6 +1009,11 @@ class Listener:
 
                 p = self.vad.prob(frame)
                 change = gate.update(p)
+                if change is True and full_duplex and self.speaker is not None and self.speaker.in_reply():
+                    # You started to talk in a silent gap of its reply (it was waiting for its next sentence):
+                    # a person would stop, so it does too.
+                    info = self.speaker.interrupt()
+                    print(time.strftime("%H:%M:%S") + f" interrupted in a pause after: {info['spoken_text'][-60:]!r}", file=sys.stderr, flush=True)
                 with self.lock:
                     self.utt.push(frame, change is True)
                     too_long = self.utt.recording and self.utt.seconds > MAX_RECORDING_S
@@ -1020,6 +1096,7 @@ def serve() -> None:
                 speaker.stop()
             elif cmd == "barge_in":
                 listener.barge_in = bool(msg.get("on"))
+                listener.barge_force = bool(msg.get("force", False))
             elif cmd == "quit":
                 break
         except Exception as e:  # noqa: BLE001 - one bad command must not kill the worker

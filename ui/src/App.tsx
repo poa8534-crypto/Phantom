@@ -257,6 +257,9 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     }
   };
 
+  const sendRef = useRef(handleSendCommand);
+  sendRef.current = handleSendCommand;
+
   // Voice: the microphone and speaker live in a separate worker; this connects them to the conversation.
   const voiceWorking =
     running ||
@@ -265,9 +268,10 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const voice = useVoice({
     // After an interruption the old reply may still be finishing: wait a moment for the turn to be free, so the
     // new question is not refused.
-    onAsk: async (text) => {
+    onAsk: async (text, onStart) => {
       for (let i = 0; i < 40 && busyRef.current; i++) await new Promise((r) => setTimeout(r, 100));
-      return handleSendCommand(text);
+      onStart(); // from here on, reply pieces are this question's
+      return sendRef.current(text); // the newest handler, not the one from the render that started waiting
     },
     // Only the reply being written is cancelled: a running command or agent is never touched, and the cut-off
     // reply is saved as what was said so far, not as an error.
