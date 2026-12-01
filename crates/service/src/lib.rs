@@ -32,6 +32,8 @@ pub struct Service {
     busy: Mutex<()>,
     /// Stops the running tool or model reply.
     stop: Arc<AtomicBool>,
+    /// Cancels only the reply being written, never a tool: for a person cutting in while it is spoken.
+    reply_cancel: Mutex<Option<Arc<AtomicBool>>>,
     terminals: Mutex<Vec<terminals::Session>>,
     next_terminal: AtomicU64,
     /// Whether connected machines may open terminals here.
@@ -77,6 +79,7 @@ impl Service {
             answering: Mutex::default(),
             busy: Mutex::new(()),
             stop: Arc::default(),
+            reply_cancel: Mutex::new(None),
             terminals: Mutex::default(),
             next_terminal: AtomicU64::new(0),
             remote_terminal: AtomicBool::new(false),
@@ -200,16 +203,31 @@ impl Service {
             deck.store.audit(c.id, "you", "asked", &format!("{}: {}", provider.name(), deck_core::memory::shorten(prompt, 200)))?;
             bridge::request(&deck, id, provider, prompt, image, &tools)?
         };
-        request.cancel = self.stop.clone();
-        let reply = self
-            .ask_model(provider, &request, &mut |piece| {
-                emit("reply", json!({"id": id, "text": piece}));
-            })
-            .inspect_err(|e| {
+        // This reply's own cancel flag. `stop` still cancels it (it sets this one too); `cancel_reply` sets only this.
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *lock(&self.reply_cancel) = Some(cancelled.clone());
+        request.cancel = cancelled.clone();
+        let mut written = String::new();
+        let outcome = self.ask_model(provider, &request, &mut |piece| {
+            written.push_str(piece);
+            emit("reply", json!({"id": id, "text": piece}));
+        });
+        *lock(&self.reply_cancel) = None;
+        let reply = match outcome {
+            Ok(reply) => reply,
+            // Cut off on purpose (somebody spoke over it): not a failure. Keep what was said, marked as such, so the
+            // next question can build on it, and offer no command from half a command block.
+            Err(_) if cancelled.load(Ordering::SeqCst) && !self.stop.load(Ordering::SeqCst) => {
+                bridge::record_interrupted(&lock(&self.deck), id, provider, prompt, &written)?;
+                return self.view(id);
+            }
+            Err(e) => {
                 if let Ok(challenge) = id.parse() {
                     let _ = self.note_failure(challenge, "assistant", provider, &e.to_string());
                 }
-            })?;
+                return Err(e);
+            }
+        };
         bridge::record_reply(&lock(&self.deck), id, provider, prompt, &reply)?;
         self.view(id)
     }
@@ -452,6 +470,17 @@ impl Service {
             "run" => self.run_typed(text(args, "id")?, text(args, "line")?, emit),
             "stop" => {
                 self.stop.store(true, Ordering::Relaxed);
+                // A reply in progress reads its own flag, so stop it too.
+                if let Some(flag) = lock(&self.reply_cancel).as_ref() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                Ok(Value::Null)
+            }
+            // Only the reply being written; a running tool or agent is not touched.
+            "cancel_reply" => {
+                if let Some(flag) = lock(&self.reply_cancel).as_ref() {
+                    flag.store(true, Ordering::SeqCst);
+                }
                 Ok(Value::Null)
             }
             "fetch_url" => {

@@ -219,8 +219,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           cutNote.current = e.spoken_text;
           stream.current = null; // do not speak the rest of that reply
           waiting.current = null; // nor the stored copy of it when it arrives
-          // Stop writing the rest of it, but never while a command or an agent is running: the stop is shared.
-          if (!workingNow.current) cancelReply.current();
+          // Stop writing the rest of it. Only the reply is cancelled, so a running command is never affected.
+          cancelReply.current();
           d({ type: 'interrupted', at });
           break;
         case 'speech_end':

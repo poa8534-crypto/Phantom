@@ -466,10 +466,45 @@ pub fn record_reply(
     Ok(())
 }
 
+/// A reply that somebody cut off while it was being spoken. What had been written is kept, marked as interrupted, so
+/// later questions can build on it. A command block that was still being written is dropped: half a command is
+/// never offered for approval.
+pub fn record_interrupted(deck: &Deck, id: &str, provider: Provider, question: &str, written: &str) -> Result<()> {
+    let c = challenge(deck, id)?;
+    let mut text = deck_core::runner::clean(written);
+    if let Some(at) = text.find("```run") {
+        text.truncate(at);
+    }
+    let text = text.trim_end();
+    let note = if text.is_empty() {
+        "(interrupted before it said anything)".to_string()
+    } else {
+        format!("{text}\n\n(interrupted)")
+    };
+    deck.record_reply(&c, provider, question, &note)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use deck_core::deck::Paths;
+
+    #[test]
+    fn an_interrupted_reply_is_kept_without_half_a_command() {
+        let root = std::env::temp_dir().join(format!("deck-bridge-cut-{}", std::process::id()));
+        let deck = Deck::open(Paths { data: root.join("d"), home: root.clone(), project: root.clone() }).unwrap();
+        let id = create(&deck, "Cut off", "web", "http://t", "find it").unwrap();
+        record_interrupted(&deck, &id, Provider::Claude, "where do I start", "Look at the headers first.\n\n```run\nnmap -s").unwrap();
+        let c = challenge(&deck, &id).unwrap();
+        let last = deck.store.messages(c.id, 20).unwrap().pop().unwrap().1;
+        assert!(last.contains("Look at the headers first.") && last.ends_with("(interrupted)"), "{last}");
+        assert!(!last.contains("nmap"), "half a command was kept: {last}");
+        // Cut off before it said anything: still recorded, without a command or an error.
+        record_interrupted(&deck, &id, Provider::Claude, "and then?", "").unwrap();
+        let last = deck.store.messages(c.id, 20).unwrap().pop().unwrap().1;
+        assert!(last.contains("interrupted before it said anything"), "{last}");
+    }
 
     #[test]
     fn a_whole_exchange_with_one_approval() {

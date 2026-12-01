@@ -269,9 +269,10 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       for (let i = 0; i < 40 && busyRef.current; i++) await new Promise((r) => setTimeout(r, 100));
       return handleSendCommand(text);
     },
-    // Only the reply is cancelled, and only when no tool or agent is running (the stop is shared with them).
+    // Only the reply being written is cancelled: a running command or agent is never touched, and the cut-off
+    // reply is saved as what was said so far, not as an error.
     onCancelReply: () => {
-      api.stop().catch(() => {});
+      api.cancelReply().catch(() => {});
     },
     onNotice: showToast,
     challengeId: activeChallenge?.id ?? '',

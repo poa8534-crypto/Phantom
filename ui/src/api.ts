@@ -72,6 +72,8 @@ export const api = {
   decide: (id: string, approval: string, approve: boolean) =>
     call<Challenge>('decide', { id, approval, approve }),
   stop: () => call<void>('stop'),
+  /** Cancel only the reply being written; a running tool or agent is not touched. */
+  cancelReply: () => call<void>('cancel_reply'),
   investigate: (id: string, role?: string) =>
     call<{ challenge: Challenge; refused: string[] }>('investigate', { id, role: role ?? null }),
   autonomous: (id: string) =>
