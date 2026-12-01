@@ -5,6 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { useEffect, useState } from 'react';
 import { ChatCommandPane } from '../components/ChatCommandPane';
 import type { Challenge } from '../types';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+function Boom(): never { throw new Error('Cannot read properties of undefined (reading find)'); }
 
 const cbs = new Map<number, (e: unknown) => void>();
 let n = 1;
@@ -27,20 +29,23 @@ const base = {
 } as unknown as Challenge;
 if (mode === 'approval') base.messages.push({ id: 'm1', role: 'agent', text: 'Try this:', timestamp: '10:02',
   approval: { id: 'a1', status: 'pending', commandPreview: 'nmap -sV 10.10.10.5', riskReason: 'Active scan', args: {} } } as any);
+if (mode === 'empty') base.messages.push({ id: 'm3', role: 'agent', text: '   ', timestamp: '10:04' } as any);
+if (mode === 'long') base.messages.push({ id: 'm4', role: 'agent', text: 'A'.repeat(30000), timestamp: '10:05' } as any);
 if (mode === 'error') base.messages.push({ id: 'm2', role: 'agent', text: 'Model failed', timestamp: '10:03', isError: true } as any);
 
 function Demo() {
   const [prompt] = useState(mode === 'typing' ? 'what does this' : '');
   useEffect(() => {
-    if (mode !== 'speaking') return;
+    if (mode !== 'speaking' && mode !== 'flood') return;
     const iv = setInterval(() => {
       const h = (window as any).__replyHandler;
-      cbs.get(h)?.({ event: 'reply', id: 0, payload: { id: 'c1', text: 'word ' } });
+      const reps = mode === 'flood' ? 400 : 1;
+      for (let i = 0; i < reps; i++) cbs.get(h)?.({ event: 'reply', id: 0, payload: { id: 'c1', text: 'looping words ' } });
     }, 90);
     return () => clearInterval(iv);
   }, []);
   void prompt;
-  const busy = mode === 'busy' || mode === 'local' || mode === 'speaking';
+  const busy = mode === 'busy' || mode === 'local' || mode === 'speaking' || mode === 'flood';
   return (
     <ChatCommandPane theme="dark" challenges={[base]} activeChallenge={base}
       modelId={(mode === 'local' ? 'qwen' : 'claude') as any} isBusy={busy} resolvingApprovalId={null}
@@ -50,4 +55,6 @@ function Demo() {
       onOpenScreenCapture={() => {}} onReplayWebScan={() => {}} onConnectionChange={() => {}} />
   );
 }
-createRoot(document.getElementById('root')!).render(<Demo />);
+createRoot(document.getElementById('root')!).render(
+  mode === 'crash' ? <ErrorBoundary label="demo"><Boom /></ErrorBoundary> : <ErrorBoundary label="demo"><Demo /></ErrorBoundary>,
+);

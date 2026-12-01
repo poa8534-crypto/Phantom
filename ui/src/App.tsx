@@ -62,8 +62,20 @@ export default function App() {
     }
   }, [theme]);
 
+  // A promise nobody handled must become a message, not a silent failure.
+  useEffect(() => {
+    const onRejection = (e: PromiseRejectionEvent) => {
+      e.preventDefault();
+      showToast(String(e.reason?.message ?? e.reason ?? 'Something failed'));
+    };
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => window.removeEventListener('unhandledrejection', onRejection);
+  }, [showToast]);
+
   // Which machine is doing the work: null means this one.
   const [host, setHost] = useState<string | null>(null);
+
+  const lastLoadError = useRef('');
 
   /** Load the saved challenges, keeping the open one if it is still there. */
   const reload = useCallback(async () => {
@@ -75,10 +87,13 @@ export default function App() {
       });
       setConnected(true);
       setFailure('');
+      lastLoadError.current = '';
     } catch (e) {
       setConnected(false);
       setFailure(String(e));
-      showToast(String(e));
+      // The remote poll retries every 5 s: say it once, not each time.
+      if (lastLoadError.current !== String(e)) showToast(String(e));
+      lastLoadError.current = String(e);
     }
   }, [showToast]);
 
@@ -160,10 +175,13 @@ export default function App() {
     if (!activeChallenge || isBusy || running) return false;
     setIsBusy(true);
     setPendingPrompt(prompt);
-    const ok = await apply(api.ask(activeChallenge.id, modelId, prompt, imageBase64));
-    setPendingPrompt('');
-    setIsBusy(false);
-    return ok;
+    try {
+      return await apply(api.ask(activeChallenge.id, modelId, prompt, imageBase64));
+    } finally {
+      // Whatever happens, the pane must not stay stuck on "Working".
+      setPendingPrompt('');
+      setIsBusy(false);
+    }
   };
 
   /** Anything that runs tools: show the terminal, live output and Stop. */
@@ -171,10 +189,13 @@ export default function App() {
     setLive('');
     setRunning(true);
     setActiveTab('terminal');
-    const ok = await apply(action(), done);
-    setRunning(false);
-    if (ok) setLive('');
-    return ok;
+    try {
+      const ok = await apply(action(), done);
+      if (ok) setLive('');
+      return ok;
+    } finally {
+      setRunning(false);
+    }
   };
 
   /** A long action whose result is a challenge, or nothing. */
@@ -203,24 +224,34 @@ export default function App() {
     if (!activeChallenge) return;
     setResolvingApprovalId(approvalId);
     const id = activeChallenge.id;
-    if (decision === 'approved') {
-      await runTool(() => api.decide(id, approvalId, true), 'Command finished');
-    } else {
-      await apply(api.decide(id, approvalId, false), 'Command rejected');
+    try {
+      if (decision === 'approved') {
+        await runTool(() => api.decide(id, approvalId, true), 'Command finished');
+      } else {
+        await apply(api.decide(id, approvalId, false), 'Command rejected');
+      }
+    } finally {
+      setResolvingApprovalId(null);
     }
-    setResolvingApprovalId(null);
   };
 
   const handleFetchUrl = async (url: string) => {
     if (!activeChallenge) return;
     setIsFetchingUrl(true);
-    await apply(api.fetchUrl(activeChallenge.id, url), `Fetched ${url}`);
-    setIsFetchingUrl(false);
+    try {
+      await apply(api.fetchUrl(activeChallenge.id, url), `Fetched ${url}`);
+    } finally {
+      setIsFetchingUrl(false);
+    }
   };
 
   const handlePickFile = async () => {
-    const path = await api.pickFile();
-    if (path) await addFile(path);
+    try {
+      const path = await api.pickFile();
+      if (path) await addFile(path);
+    } catch (e) {
+      showToast(String(e));
+    }
   };
 
   const handleSaveChallengeForm = async (payload: {
@@ -354,7 +385,7 @@ export default function App() {
             setChallengeModalState({ open: true, editMode })
           }
           onSendCommand={(prompt) => handleSendCommand(prompt)}
-          onStop={() => api.stop()}
+          onStop={() => api.stop().catch((e) => showToast(String(e)))}
           onResolveApproval={handleResolveApproval}
           onPickFile={handlePickFile}
           onOpenInBench={(program, args) => api.openBench(program, args).catch((e) => showToast(String(e)))}
@@ -390,7 +421,7 @@ export default function App() {
           running={running}
           onTriage={() => runTool(() => api.triage(activeChallenge.id), 'Triage finished')}
           onRun={(line) => runTool(() => api.run(activeChallenge.id, line), 'Command finished')}
-          onStop={() => api.stop()}
+          onStop={() => api.stop().catch((e) => showToast(String(e)))}
           onSaveNotes={handleSaveNotes}
           onAddFlag={handleAddFlag}
           onDecodeCipher={handleDecodeCipher}

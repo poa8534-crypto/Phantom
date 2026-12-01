@@ -20,7 +20,58 @@ import { ChatMatrixCanvas } from './ChatMatrixCanvas';
 import { ConnectionMenu } from './ConnectionMenu';
 import { api, type RemoteState } from '../api';
 import { AssistantPresence } from './AssistantPresence';
+import { ErrorBoundary } from './ErrorBoundary';
 import type { VoiceOrbState } from '../orb/VoiceOrb';
+
+/** Most of a streaming reply kept on screen. The full text is saved by the backend. */
+const DRAFT_LIMIT = 20_000;
+/** Longest message shown in full before it is folded. */
+const FOLD_AT = 8_000;
+/** Seconds before a request is called slow, for cloud and for local models. */
+const SLOW_CLOUD = 60;
+const SLOW_LOCAL = 150;
+
+/** Seconds since `active` became true; 0 while idle. */
+function useElapsed(active: boolean): number {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    if (!active) {
+      setSecs(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = setInterval(() => setSecs(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return secs;
+}
+
+/** One message's text: never empty, and very long ones are folded. */
+function MessageBody({ text, isError }: { text: string; isError?: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (!text.trim()) {
+    return (
+      <span className="italic text-slate-500 dark:text-emerald-300/60">
+        The model sent nothing back. Ask again, or try another model.
+      </span>
+    );
+  }
+  const long = !open && text.length > FOLD_AT;
+  return (
+    <>
+      {long ? text.slice(0, FOLD_AT) + '…' : text}
+      {text.length > FOLD_AT && (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className={`block mt-1 text-[11.5px] font-mono underline ${isError ? 'text-red-600' : 'text-emerald-700 dark:text-emerald-300'}`}
+        >
+          {open ? 'Show less' : `Show all (${Math.round(text.length / 1000)}k characters)`}
+        </button>
+      )}
+    </>
+  );
+}
 
 interface ChatCommandPaneProps {
   theme: ThemeMode;
@@ -83,13 +134,27 @@ export function ChatCommandPane({
   }, []);
   useEffect(() => {
     setDraft('');
+    // Chunks can arrive far faster than the screen redraws, and a model stuck
+    // in a loop never stops: gather them per frame and keep only the newest.
+    let pending = '';
+    let frame = 0;
+    const flush = () => {
+      frame = 0;
+      const chunk = pending;
+      pending = '';
+      setDraft((old) => {
+        const next = old + chunk;
+        return next.length > DRAFT_LIMIT ? '…' + next.slice(-DRAFT_LIMIT) : next;
+      });
+    };
     const listener = api.onReply((id, text) => {
-      if (id === activeChallenge.id) {
-        setDraft((old) => old + text);
-        orbLevel.current = Math.min(1, 0.45 + text.length / 30);
-      }
+      if (id !== activeChallenge.id) return;
+      pending += text;
+      orbLevel.current = Math.min(1, 0.45 + text.length / 30);
+      if (!frame) frame = requestAnimationFrame(flush);
     });
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       listener.then((stop) => stop());
     };
   }, [activeChallenge.id]);
@@ -100,6 +165,8 @@ export function ChatCommandPane({
   const [showModelPopover, setShowModelPopover] = useState(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const model = MODELS.find((m) => m.id === modelId)!;
+  const elapsed = useElapsed(isBusy);
+  const slow = isBusy && !draft && elapsed >= (model.local ? SLOW_LOCAL : SLOW_CLOUD);
 
   useEffect(() => {
     // Not "smooth": a second update would cancel it halfway.
@@ -135,7 +202,9 @@ export function ChatCommandPane({
     orbState = 'speaking';
   } else if (isBusy) {
     orbState = model.local ? 'connecting' : 'thinking';
-    orbCaption = model.local ? 'Loading the model…' : undefined;
+    orbCaption = slow
+      ? `Still working (${elapsed}s). Stop it if it looks stuck.`
+      : model.local ? 'Loading the model…' : undefined;
   } else if (resolvingApprovalId) {
     orbState = 'thinking';
     orbCaption = 'Running the tool…';
@@ -309,7 +378,9 @@ export function ChatCommandPane({
         </div>
       </header>
 
-      <AssistantPresence state={orbState} caption={orbCaption} level={orbLevel} theme={theme} />
+      <ErrorBoundary quiet label="orb">
+        <AssistantPresence state={orbState} caption={orbCaption} level={orbLevel} theme={theme} />
+      </ErrorBoundary>
 
       {/* Conversational Feed */}
       <div className="relative z-10 flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5">
@@ -368,14 +439,21 @@ export function ChatCommandPane({
               </div>
 
               <p
-                className={`text-[13.5px] leading-relaxed whitespace-pre-wrap ${
+                className={`text-[13.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] ${
                   msg.isError
                     ? 'text-red-700 dark:text-red-300'
                     : 'text-slate-800 dark:text-emerald-100'
                 }`}
               >
                 {/* The approval card below already shows the command. */}
-                {msg.approval ? msg.text.replace(/```run[\s\S]*?```/, '').replace(/\n{3,}/g, '\n\n').trim() : msg.text}
+                <MessageBody
+                  text={
+                    msg.approval
+                      ? msg.text.replace(/```run[\s\S]*?```/, '').replace(/\n{3,}/g, '\n\n').trim()
+                      : msg.text
+                  }
+                  isError={msg.isError}
+                />
               </p>
 
             </div>
@@ -398,13 +476,17 @@ export function ChatCommandPane({
               <p className="text-[12px] text-slate-500 dark:text-emerald-300/70">You: {pendingPrompt}</p>
             )}
             {draft && (
-              <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap text-slate-800 dark:text-emerald-100">
+              <p className="text-[13.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-slate-800 dark:text-emerald-100">
                 {draft}
               </p>
             )}
             <div className="flex items-center gap-2.5 text-xs font-mono text-emerald-700 dark:text-emerald-300">
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{model.local && !draft ? 'Loading the model and thinking...' : 'Working...'}</span>
+              <span>
+                {slow
+                  ? `Taking longer than usual (${elapsed}s). Stop it if it looks stuck.`
+                  : model.local && !draft ? 'Loading the model and thinking...' : 'Working...'}
+              </span>
               <button type="button" onClick={onStop} className="ml-auto underline">
                 Stop
               </button>
