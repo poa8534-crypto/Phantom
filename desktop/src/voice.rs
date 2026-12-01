@@ -204,8 +204,10 @@ pub fn overlay_show(app: AppHandle) -> Reply<()> {
         let y = at.y + screen.height as i32 - size.height as i32 - margin;
         let _ = win.set_position(PhysicalPosition::new(x, y));
     }
+    win.show().map_err(|e| e.to_string())?;
+    // After showing, not before: the window must exist on screen for clicks to be told to pass through it.
     let _ = win.set_ignore_cursor_events(true);
-    win.show().map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[tauri::command]

@@ -456,7 +456,8 @@ export function ChatCommandPane({
           <ErrorBoundary quiet label="orb">
             <AssistantPresence
               state={orbState}
-              caption={orbCaption ?? 'What are we solving?'}
+              // The clean first screen always asks; only real activity (typing, thinking, loading) changes it.
+              caption={isBusy || resolvingApprovalId || prompt.trim() ? orbCaption : 'What are we solving?'}
               level={orbLevel}
               theme={theme}
               variant="hero"
