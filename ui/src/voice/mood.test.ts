@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { moodOf, SPEED, TINT, ACKNOWLEDGEMENTS, paceIntent, nextPace } from './mood.ts';
 
 test('plain statements are calm, questions are curious', () => {
@@ -42,4 +43,10 @@ test('spoken pace requests are understood, and questions about speed are not tak
   assert.equal(nextPace(1.6, 'faster'), 1.6);
   assert.equal(nextPace(0.7, 'slower'), 0.7);
   assert.equal(nextPace(1.32, 'normal'), 1);
+});
+
+test('every case in the shared pace table (pace-cases.json, also used by Phantom Voice)', () => {
+  const table = JSON.parse(readFileSync(new URL('./pace-cases.json', import.meta.url), 'utf8')) as { cases: [string, string | null][] };
+  assert.ok(table.cases.length >= 30);
+  for (const [said, expected] of table.cases) assert.equal(paceIntent(said), expected, said);
 });

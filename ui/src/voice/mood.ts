@@ -26,13 +26,34 @@ export const PITCH: Record<Mood, number> = { calm: 1.0, upbeat: 1.04, careful: 0
 
 export type PaceIntent = 'faster' | 'slower' | 'normal';
 
-/** "Talk faster", "slow down", "normal speed": a spoken request about the pace, handled here, not by the model. */
+// A pace change only when the WHOLE utterance is a command to the assistant, or a complaint about its pace.
+// Questions and sentences that merely mention speed ("how can I speed up hashcat", "is AES faster than RSA") go
+// to the model. The cases are in pace-cases.json, shared with Phantom Voice (its tests/speed_cases.json): keep both
+// copies, and this grammar, the same as phantom_voice/app.py.
+const VERB = '(?:talk|speak|go|read|say it)';
+const FAST = '(?:faster|quicker|more quickly)';
+const SLOW = '(?:slower|more slowly|slowly)';
+const COMMANDS: [RegExp, PaceIntent][] = [
+  [new RegExp(`^(?:(?:${VERB} )?${FAST}|speed (?:it )?up|hurry(?: up)?|pick up the pace)$`), 'faster'],
+  [new RegExp(`^(?:(?:${VERB} )?${SLOW}|slow (?:it )?down)$`), 'slower'],
+  [/^(?:(?:(?:go )?back to )?(?:your )?(?:normal|regular|usual|default) (?:speed|pace)|(?:talk|speak) normally)$/, 'normal'],
+];
+// "You talk too fast", "don't talk so fast", "why are you talking so fast": the opposite of what is said.
+const COMPLAINT = /^(?:you|you're|you are|why are you|don't|do not|stop) (?:talk|speak|read)(?:ing|s)? (?:too|so) (fast|quick|quickly|slow|slowly)$/;
+const LEAD = /^(?:okay|ok|alright|hey|so|um|uh|phantom|jarvis|please|can you|could you|would you|will you) /;
+const TAIL = / (?:please|now|for me|thanks|thank you)$/;
+const SOFT = /\b(?:a little bit|a little|a bit|slightly|much|way|a lot|really|more|just|even)\b(?! (?:quickly|slowly))/g;
+
+/** "Talk faster", "slow down", "normal speed", "you talk too fast": a spoken request about the pace, handled here,
+ * not by the model. Null for anything else, including questions that only mention speed. */
 export function paceIntent(spoken: string): PaceIntent | null {
-  const t = spoken.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (t.split(' ').length > 9) return null; // a longer sentence is a question that only mentions speed
-  if (/\b(normal|regular|usual|default) (speed|pace)\b|\bnormal(ly)? again\b/.test(t)) return 'normal';
-  if (/\b(slow(er)? down|(talk|speak|go|read) (a (little|bit) )?(more )?slow(er|ly)?|slower)\b/.test(t)) return 'slower';
-  if (/\b(speed up|hurry up|(talk|speak|go|read) (a (little|bit) )?(more )?(fast(er)?|quick(er|ly)?)|faster|quicker)\b/.test(t)) return 'faster';
+  let t = spoken.toLowerCase().replace(/\u2019/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t || t.length > 60) return null;
+  for (let i = 0; i < 3; i++) t = t.replace(LEAD, '').replace(TAIL, '');
+  const complaint = COMPLAINT.exec(t);
+  if (complaint) return complaint[1].startsWith('fast') || complaint[1].startsWith('quick') ? 'slower' : 'faster';
+  t = t.replace(SOFT, ' ').replace(/\s+/g, ' ').trim();
+  for (const [pattern, intent] of COMMANDS) if (pattern.test(t)) return intent;
   return null;
 }
 
