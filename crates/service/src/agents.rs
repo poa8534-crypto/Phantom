@@ -3,16 +3,27 @@
 use crate::{Emit, Service, lock, text};
 use deck_bridge::investigate::{self, Applied, Role};
 use deck_core::Result;
-use deck_core::deck::ask as ask_model;
 use deck_core::llm::Provider;
+use deck_core::store::Challenge;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const AUTO_STEPS: usize = 8;
 const AUTO_TIME: Duration = Duration::from_secs(20 * 60);
+/// A step nobody is watching may not hold up the whole run.
+const AUTO_STEP_TIME: Duration = Duration::from_secs(2 * 60);
+/// A step you approved may be a long scan or crack, so it gets longer.
+const STEP_TIME: Duration = Duration::from_secs(10 * 60);
 
 impl Service {
+    /// Keep why a model call failed, so it shows in the challenge's timeline.
+    pub(crate) fn note_failure(&self, challenge: i64, actor: &str, model: Provider, why: &str) -> Result<()> {
+        let action = if why == "stopped" { "stopped" } else { "failed" };
+        let detail = format!("{}: {}", model.name(), deck_core::memory::shorten(why, 500));
+        lock(&self.deck).store.audit(challenge, actor, action, &detail)
+    }
+
     /// One agent: ask its model, check the reply and apply it.
     fn agent(&self, id: &str, role: Role, emit: &Emit) -> Result<Applied> {
         let (challenge, provider) = {
@@ -21,24 +32,50 @@ impl Service {
             let provider = investigate::model_for(&deck, &c, role)?;
             (c, provider)
         };
-        let note = |state: &str, note: String| {
-            emit("agent", json!({"id": id, "role": role.name(), "model": provider.name(), "state": state, "note": note}));
+        let note = |model: Provider, state: &str, note: String| {
+            emit("agent", json!({"id": id, "role": role.name(), "model": model.name(), "state": state, "note": note}));
         };
-        note("thinking", String::new());
-        self.load(provider)?;
-        let mut request = investigate::request(&lock(&self.deck), &challenge, role, provider)?;
+        note(provider, "thinking", String::new());
+        let mut result = self.work(&challenge, role, provider);
+        // A turn spent only asking for a guide gets one more, with the guide.
+        if result.as_ref().is_ok_and(|d| d.experiments.is_empty() && d.guide.is_some()) {
+            result = self.cancelled().and_then(|()| self.work(&challenge, role, provider));
+        }
+        // Inkling is the default; if it cannot answer, Qwen gets one try before
+        // giving up, so one model's trouble does not stop the whole challenge.
+        let mut used = provider;
+        if result.is_err() && provider == Provider::Inkling && self.cancelled().is_ok() {
+            let why = result.as_ref().unwrap_err().to_string();
+            let _ = self.note_failure(challenge.id, role.name(), provider, &why);
+            note(provider, "failed", format!("{why}; trying Qwen instead"));
+            used = Provider::Qwen;
+            note(used, "thinking", String::new());
+            result = self.work(&challenge, role, used);
+        }
+        match result {
+            Ok(done) => {
+                note(used, "done", format!("{} recorded, {} refused", done.accepted, done.refused.len()));
+                Ok(done)
+            }
+            Err(e) => {
+                // A failure to write the note must not hide the real error.
+                let _ = self.note_failure(challenge.id, role.name(), used, &e.to_string());
+                note(used, "failed", e.to_string());
+                Err(e)
+            }
+        }
+    }
+
+    fn work(&self, challenge: &Challenge, role: Role, provider: Provider) -> Result<Applied> {
+        let mut request = investigate::request(&lock(&self.deck), challenge, role, provider)?;
         request.cancel = self.stop.clone();
-        let paths = deck_core::deck::Paths::system()?;
         let mut problem = None;
         // A reply that cannot be read gets one more try.
         for _ in 0..2 {
-            let reply = ask_model(&paths, provider, &request, &mut |_| {})?;
-            let applied = investigate::apply(&lock(&self.deck), &challenge, role, &reply);
+            let reply = self.ask_model(provider, &request, &mut |_| {})?;
+            let applied = investigate::apply(&lock(&self.deck), challenge, role, &reply);
             match applied {
-                Ok(done) => {
-                    note("done", format!("{} recorded, {} refused", done.accepted, done.refused.len()));
-                    return Ok(done);
-                }
+                Ok(done) => return Ok(done),
                 Err(e) => {
                     request.prompt.push_str(&format!("\nYour last reply could not be used ({e}). Reply with the JSON object only.\n"));
                     problem = Some(e);
@@ -46,7 +83,6 @@ impl Service {
             }
         }
         let problem = problem.expect("two attempts failed");
-        note("failed", problem.to_string());
         Err(format!("the {} could not produce a usable answer: {problem}", role.name()).into())
     }
 
@@ -92,7 +128,7 @@ impl Service {
     }
 
     /// Run one stored experiment that is already marked approved.
-    fn carry_out(&self, id: &str, number: i64, isolated: bool, emit: &Emit) -> Result<()> {
+    fn carry_out(&self, id: &str, number: i64, isolated: bool, limit: Duration, emit: &Emit) -> Result<()> {
         let proposal = {
             let deck = lock(&self.deck);
             let c = deck_bridge::challenge(&deck, id)?;
@@ -106,7 +142,7 @@ impl Service {
             proposal
         };
         // The command comes from the database, never from the caller.
-        let result = match self.run_tool(id, &proposal.program, &proposal.args, isolated, emit) {
+        let result = match self.run_tool(id, &proposal.program, &proposal.args, isolated, Some(limit), emit) {
             Ok((run, message)) => {
                 lock(&self.deck).store.set_proposal_run(number, run)?;
                 message
@@ -138,7 +174,7 @@ impl Service {
                 // Challenge programs run isolated unless you choose otherwise.
                 proposals.iter().any(|p| p.id == number && (p.program.starts_with("./") || !p.script.is_empty()))
             };
-            self.carry_out(id, number, args["isolated"].as_bool().unwrap_or(default), emit)?;
+            self.carry_out(id, number, args["isolated"].as_bool().unwrap_or(default), STEP_TIME, emit)?;
         } else {
             lock(&self.deck).store.set_proposal_result(number, "Not run.")?;
         }
@@ -166,7 +202,7 @@ impl Service {
         for number in waiting {
             self.cancelled()?;
             self.mark(id, number, "approved")?;
-            self.carry_out(id, number, false, emit)?;
+            self.carry_out(id, number, false, STEP_TIME, emit)?;
             emit("challenge", self.view(id)?);
         }
         self.view(id)
@@ -217,7 +253,7 @@ impl Service {
                     break 'run "stopped by you";
                 }
                 self.mark(id, number, "approved")?;
-                self.carry_out(id, number, true, emit)?;
+                self.carry_out(id, number, true, AUTO_STEP_TIME, emit)?;
                 ran += 1;
                 emit("challenge", self.view(id)?);
             }
@@ -234,12 +270,15 @@ impl Service {
             let _turn = self.claim()?;
             self.stop.store(false, Ordering::SeqCst);
             let provider: Provider = investigate::model_for(&lock(&self.deck), &challenge, Role::Writer)?;
-            self.load(provider)?;
             let mut request = investigate::request(&lock(&self.deck), &challenge, Role::Writer, provider)?;
             request.cancel = self.stop.clone();
             let facts = investigate::plain_writeup(&lock(&self.deck), &challenge)?;
             request.prompt = format!("{}\n\n## Full record\n{}", request.prompt, deck_core::memory::shorten(&facts, 12_000));
-            let reply = ask_model(&deck_core::deck::Paths::system()?, provider, &request, &mut |_| {})?;
+            let reply = self
+                .ask_model(provider, &request, &mut |_| {})
+                .inspect_err(|e| {
+                    let _ = self.note_failure(challenge.id, Role::Writer.name(), provider, &e.to_string());
+                })?;
             // The checked record follows, so claims can be compared with it.
             format!("{reply}\n\n---\n\n## Appendix: recorded facts\n\n{facts}")
         } else {

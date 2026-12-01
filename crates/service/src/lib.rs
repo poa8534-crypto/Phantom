@@ -7,8 +7,8 @@ mod terminals;
 
 use base64::Engine;
 use deck_bridge as bridge;
-use deck_core::deck::{Deck, Paths, ask as ask_model};
-use deck_core::llm::{Provider, Server};
+use deck_core::deck::{Deck, Paths, check_other_local};
+use deck_core::llm::{self, Keeper, Provider, Request};
 use deck_core::{Result, kits};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,9 @@ pub type Emit<'a> = dyn Fn(&str, Value) + 'a;
 pub struct Service {
     deck: Mutex<Deck>,
     /// The loaded local model, kept between questions.
-    model: Mutex<Option<(Provider, Server)>>,
+    model: Mutex<Keeper>,
+    /// The local model at work, for `status` while `model` is locked by a reply.
+    answering: Mutex<Option<Provider>>,
     /// One question or tool at a time, whoever asked.
     busy: Mutex<()>,
     /// Stops the running tool or model reply.
@@ -71,7 +73,8 @@ impl Service {
     pub fn open(paths: Paths) -> Result<Self> {
         Ok(Self {
             deck: Mutex::new(Deck::open(paths)?),
-            model: Mutex::new(None),
+            model: Mutex::new(Keeper::new()),
+            answering: Mutex::default(),
             busy: Mutex::new(()),
             stop: Arc::default(),
             terminals: Mutex::default(),
@@ -98,20 +101,29 @@ impl Service {
         }
     }
 
-    /// Load a local model unless it is already loaded.
-    fn load(&self, provider: Provider) -> Result<()> {
-        if let Some(local) = Paths::system()?.local_model(provider) {
-            let mut loaded = lock(&self.model);
-            if loaded.as_ref().is_none_or(|(p, _)| *p != provider) {
-                // Free the other model first: two do not fit in video memory.
-                *loaded = None;
-                *loaded = Some((provider, local.start()?));
+    /// Send a request to Claude or the kept local model.
+    pub(crate) fn ask_model(
+        &self,
+        provider: Provider,
+        request: &Request,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<String> {
+        let paths = lock(&self.deck).paths.clone();
+        match paths.local_model(provider) {
+            None => llm::claude(request, on_text),
+            Some(local) => {
+                let mut keeper = lock(&self.model);
+                keeper.ensure_with(provider, &local, || check_other_local(&paths, provider))?;
+                *lock(&self.answering) = Some(provider);
+                let reply = keeper.complete(provider, &local, request, on_text);
+                *lock(&self.answering) = None;
+                reply
             }
         }
-        Ok(())
     }
 
-    /// Run one tool to the end, passing its output on as it arrives.
+    /// Run one tool to the end, passing its output on as it arrives. A tool
+    /// still running after `limit` is stopped; what you type has no limit.
     /// Returns the run's number and a one-line summary.
     fn run_tool(
         &self,
@@ -119,6 +131,7 @@ impl Service {
         program: &str,
         args: &[String],
         isolated: bool,
+        limit: Option<Duration>,
         emit: &Emit,
     ) -> Result<(i64, String)> {
         let mut unsent = String::new();
@@ -128,8 +141,11 @@ impl Service {
             let c = bridge::challenge(&deck, id)?;
             deck.execute_with(&c, program, args, false, isolated, || {})?
         };
+        let started = Instant::now();
+        let mut too_slow = false;
         loop {
-            if self.stop.load(Ordering::Relaxed) {
+            too_slow |= limit.is_some_and(|l| started.elapsed() > l);
+            if too_slow || self.stop.load(Ordering::Relaxed) {
                 job.stop();
             }
             let (new, done) = job.poll(&lock(&self.deck), 64)?;
@@ -151,7 +167,12 @@ impl Service {
                 } else {
                     format!(" Possible flags: {}", job.found.join(", "))
                 };
-                return Ok((done.run, format!("Run {} finished with exit code {code}.{found}", done.run)));
+                // The agents read this, so they learn not to repeat a slow step.
+                let message = match limit.filter(|_| too_slow && done.exit_code.is_none()) {
+                    Some(l) => format!("Run {} was stopped after {} s: too slow, make it do less.{found}", done.run, l.as_secs()),
+                    None => format!("Run {} finished with exit code {code}.{found}", done.run),
+                };
+                return Ok((done.run, message));
             }
             if new.is_empty() {
                 std::thread::sleep(Duration::from_millis(15));
@@ -170,7 +191,6 @@ impl Service {
             .transpose()?;
         self.stop.store(false, Ordering::SeqCst);
         let tools = bridge::tool_list();
-        let paths = Paths::system()?;
         let mut request = {
             let deck = lock(&self.deck);
             let c = bridge::challenge(&deck, id)?;
@@ -181,10 +201,15 @@ impl Service {
             bridge::request(&deck, id, provider, prompt, image, &tools)?
         };
         request.cancel = self.stop.clone();
-        self.load(provider)?;
-        let reply = ask_model(&paths, provider, &request, &mut |piece| {
-            emit("reply", json!({"id": id, "text": piece}));
-        })?;
+        let reply = self
+            .ask_model(provider, &request, &mut |piece| {
+                emit("reply", json!({"id": id, "text": piece}));
+            })
+            .inspect_err(|e| {
+                if let Ok(challenge) = id.parse() {
+                    let _ = self.note_failure(challenge, "assistant", provider, &e.to_string());
+                }
+            })?;
         bridge::record_reply(&lock(&self.deck), id, provider, prompt, &reply)?;
         self.view(id)
     }
@@ -206,7 +231,7 @@ impl Service {
             let c = bridge::challenge(&deck, id)?;
             deck.store.audit(c.id, "you", "typed", line)?;
         }
-        self.run_tool(id, &program, &words, false, emit)?;
+        self.run_tool(id, &program, &words, false, None, emit)?;
         self.view(id)
     }
 
@@ -238,7 +263,7 @@ impl Service {
                     break;
                 }
                 if kits::which(program).is_some() {
-                    self.run_tool(id, program, std::slice::from_ref(&file), false, emit)?;
+                    self.run_tool(id, program, std::slice::from_ref(&file), false, None, emit)?;
                     emit("challenge", self.view(id)?);
                 }
             }
@@ -285,8 +310,11 @@ impl Service {
     }
 
     fn status(&self) -> Result<Value> {
-        let paths = Paths::system()?;
-        let loaded = self.model.try_lock().ok().and_then(|m| m.as_ref().map(|(p, _)| *p));
+        let paths = lock(&self.deck).paths.clone();
+        let loaded = match self.model.try_lock() {
+            Ok(mut keeper) => keeper.loaded(),
+            Err(_) => *lock(&self.answering),
+        };
         let models: Vec<Value> = Provider::ALL
             .into_iter()
             .map(|p| {
@@ -452,12 +480,123 @@ impl Service {
                 Ok(json!({"challenge": self.view(id)?, "decoded": decoded}))
             }
             "doctor" => self.status(),
+            // What the temperature guard saw, for the screens to show.
+            "watch_log" => {
+                let provider = Provider::parse(text(args, "model")?).ok_or("unknown model")?;
+                let paths = lock(&self.deck).paths.clone();
+                let model = paths.local_model(provider).ok_or("only local models have a temperature guard")?;
+                let lines = model.watch_tail(200);
+                // Since the newest start only: an old stop is history, not news.
+                let stopped = lines.iter().rev().take_while(|l| !l.starts_with("---")).any(|l| l.starts_with("OVERHEAT"));
+                Ok(json!({"lines": lines, "overheated": stopped, "file": model.watch_log.to_string_lossy()}))
+            }
             "unload_model" => {
                 let _turn = self.claim()?;
-                *lock(&self.model) = None;
+                lock(&self.model).unload();
                 Ok(Value::Null)
             }
             _ => Err("that action is not available".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_step_is_stopped_and_says_so() {
+        let root = std::env::temp_dir().join(format!("deck-slow-{}", std::process::id()));
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        let made = service
+            .call("create_challenge", &json!({"name": "c", "category": "misc", "target": "", "statement": "s"}), true, &quiet)
+            .unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+        let limit = Some(Duration::from_secs(1));
+        // Plain and isolated: the sandbox must not leave the program running.
+        for isolated in [false, true] {
+            let args = ["-c".to_string(), "import time; print('early', flush=True); time.sleep(60)".to_string()];
+            let started = Instant::now();
+            let (_, message) = service.run_tool(&id, "python3", &args, isolated, limit, &quiet).unwrap();
+            assert!(message.contains("stopped after 1 s"), "{message}");
+            assert!(started.elapsed() < Duration::from_secs(20));
+        }
+        let (_, message) = service.run_tool(&id, "true", &[], false, limit, &quiet).unwrap();
+        assert!(message.contains("exit code 0"), "{message}");
+        let view = service.view(&id).unwrap();
+        assert!(view["terminalLines"].to_string().contains("early"), "{}", view["terminalLines"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failing_inkling_falls_back_to_qwen() {
+        let root = std::env::temp_dir().join(format!("deck-fallback-{}", std::process::id()));
+        // No server script under this project folder, so neither model can start.
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        let made = service
+            .call("create_challenge", &json!({"name": "c", "category": "misc", "target": "", "statement": "s"}), true, &quiet)
+            .unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+        // No route set: the analyst's default is now Inkling.
+        let models = Mutex::new(Vec::new());
+        let error = service
+            .call("investigate", &json!({"id": id, "role": "analyst"}), true, &|event, p| {
+                if event == "agent" {
+                    lock(&models).push((p["model"].as_str().unwrap_or("").to_string(), p["state"].as_str().unwrap_or("").to_string()));
+                }
+            })
+            .unwrap_err()
+            .to_string();
+        let models = lock(&models);
+        // Inkling fails first, then Qwen is tried and fails too.
+        assert!(models.iter().any(|(m, s)| m == "inkling" && s == "failed"), "{models:?}");
+        assert_eq!(models.last().unwrap(), &("qwen".to_string(), "failed".to_string()));
+        let view = service.view(&id).unwrap();
+        let failed: Vec<&Value> = view["timeline"].as_array().unwrap().iter().filter(|e| e["action"] == "failed").collect();
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(failed[0]["detail"].as_str().unwrap().starts_with("inkling: "), "{failed:?}");
+        assert!(failed[1]["detail"].as_str().unwrap().starts_with("qwen: "), "{failed:?}");
+        assert!(error.starts_with("qwen is not loaded") || error.contains("qwen"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_agent_records_why() {
+        let root = std::env::temp_dir().join(format!("deck-fail-{}", std::process::id()));
+        // No server script under this project folder, so the model cannot start.
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        let made = service
+            .call("create_challenge", &json!({"name": "c", "category": "misc", "target": "", "statement": "s"}), true, &quiet)
+            .unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+        service.call("set_route", &json!({"role": "analyst", "model": "qwen"}), true, &quiet).unwrap();
+        let states = Mutex::new(Vec::new());
+        let error = service
+            .call("investigate", &json!({"id": id, "role": "analyst"}), true, &|event, p| {
+                if event == "agent" {
+                    lock(&states).push((p["state"].as_str().unwrap_or("").to_string(), p["note"].as_str().unwrap_or("").to_string()));
+                }
+            })
+            .unwrap_err()
+            .to_string();
+        let states = lock(&states);
+        assert_eq!(states.last().unwrap(), &("failed".to_string(), error.clone()));
+        let log = service.call("watch_log", &json!({"model": "qwen"}), false, &quiet).unwrap();
+        assert_eq!(log["overheated"], false);
+        std::fs::write(root.join("d/qwen-watch.log"), "--- start\n04:00 mem=96C\nOVERHEAT: stopping server\n").unwrap();
+        let log = service.call("watch_log", &json!({"model": "qwen"}), false, &quiet).unwrap();
+        assert_eq!((log["overheated"].as_bool(), log["lines"].as_array().unwrap().len()), (Some(true), 3));
+        assert!(service.call("watch_log", &json!({"model": "claude"}), false, &quiet).is_err());
+        let view = service.view(&id).unwrap();
+        let entry = view["timeline"].as_array().unwrap().iter().find(|e| e["action"] == "failed").unwrap();
+        assert_eq!(entry["actor"], "analyst");
+        assert!(entry["detail"].as_str().unwrap().starts_with("qwen: "), "{entry}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
