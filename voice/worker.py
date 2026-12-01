@@ -365,7 +365,12 @@ class Speaker:
     def interrupt(self) -> dict:
         """Stop talking now. Reports what was said and which reply it was (BEFORE anything else is announced,
         so the interface hears 'interrupted' ahead of the speech ending)."""
-        info = {"id": self.player_id or self.latest, "spoken_text": self.spoken_text()}
+        # The newest reply, which is the one stop() silences. (The player may still belong to the reply before it,
+        # when you cut in before the new reply's first sentence plays; reporting that old id would leave the new
+        # reply being written.)
+        with self.lock:
+            speech_id = self.latest
+        info = {"id": speech_id, "spoken_text": self.spoken_text()}
         emit(event="interrupted", **info)
         self.stop()
         return info
@@ -399,8 +404,10 @@ class Speaker:
         """A short, low, soft sound: the microphone is live, you can speak."""
         import chimes
 
-        target = pick_sink(self.address)
         self.ended_at = time.monotonic() + 0.9  # while the chime plays, and a moment after, the room echo is not you
+        if os.environ.get("CTFDECK_TEST_NOPLAY"):
+            return  # tests never make a sound
+        target = pick_sink(self.address)
         try:
             tone = chimes.render(CHIME_SOUND)
             p = subprocess.Popen(["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(chimes.RATE), "--channels", "1", "--format", "s16", "-"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -1351,6 +1358,35 @@ def selftest() -> int:
     check("taking a turn empties the recording", u.take().size == 0 and not u.recording)
     names = ["alsa_input.pci-0000_00_1f.3.analog-stereo", "bluez_input.AA_BB_CC.0", "alsa_input.usb-Cam-00.mono"]
     check("microphone choice: headset, then usb, then built-in", [n for _, n in sorted((rank_source(n), n) for n in names)] == [names[1], names[2], names[0]])
+    # Cutting in before a new reply's first sentence plays: the reply to cancel is the new one, not the one whose
+    # player is still open.
+    import io
+
+    quiet = Speaker.__new__(Speaker)
+    quiet.lock, quiet.player, quiet.closing = threading.RLock(), None, None
+    quiet.queue, quiet.ready = queue.Queue(), queue.Queue()
+    quiet.player_id, quiet.latest, quiet.floor, quiet.finished = 41, 42, 0, set()
+    quiet.done, quiet.current, quiet.current_seconds = ["Old reply."], "", 0.0
+    sink_out, sys.stdout = sys.stdout, io.StringIO()
+    try:
+        info = quiet.interrupt()
+        said = sys.stdout.getvalue()
+    finally:
+        sys.stdout = sink_out
+    check("an interruption names the newest reply", info["id"] == 42 and '"id":42' in said and quiet.floor == 42, f"({info})")
+    # The chime makes no sound in test mode.
+    played = []
+    real_popen, subprocess.Popen = subprocess.Popen, lambda *a, **k: played.append(a) or (_ for _ in ()).throw(RuntimeError("played"))  # type: ignore[assignment]
+    before = os.environ.get("CTFDECK_TEST_NOPLAY")
+    os.environ["CTFDECK_TEST_NOPLAY"] = "1"
+    try:
+        quiet.address = None
+        quiet.chime()
+    finally:
+        subprocess.Popen = real_popen  # type: ignore[assignment]
+        if before is None:
+            os.environ.pop("CTFDECK_TEST_NOPLAY", None)
+    check("the chime is silent in test mode", not played)
     print("PASS" if ok else "FAILED")
     return 0 if ok else 1
 
