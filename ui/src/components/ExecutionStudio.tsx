@@ -1,4 +1,3 @@
-import { Moon, Sun } from 'lucide-react';
 import type { AgentModelId, Challenge, StudioTab, ThemeMode } from '../types';
 import { FlagsNotesTab } from './studio/FlagsNotesTab';
 import { GraphsMapTab } from './studio/GraphsMapTab';
@@ -18,7 +17,6 @@ interface ExecutionStudioProps {
   isFetching: boolean;
   scanPulseKey: number;
   onSwitchTab: (tab: StudioTab) => void;
-  onToggleTheme: () => void;
   onFetchUrl: (url: string) => void;
   onWork: (action: () => Promise<unknown>, done: string) => Promise<boolean>;
   onUpdate: (challenge: Challenge) => void;
@@ -44,7 +42,6 @@ export function ExecutionStudio({
   isFetching,
   scanPulseKey,
   onSwitchTab,
-  onToggleTheme,
   onFetchUrl,
   onWork,
   onUpdate,
@@ -62,7 +59,7 @@ export function ExecutionStudio({
 }: ExecutionStudioProps) {
   const [webView, setWebView] = useState<'page' | 'requests'>('requests');
   return (
-    <aside className="w-full lg:w-[58%] h-1/2 lg:h-full smoked-glass flex flex-col min-h-0">
+    <aside className="h-full w-full flex flex-col min-h-0 bg-white dark:bg-[#0c110f] border-l border-slate-200 dark:border-white/8">
       {/* Top Activity Strip + Mode Tabs + Light/Dark Toggle */}
       <div className="shrink-0 px-5 py-2.5 border-b border-slate-200 dark:border-emerald-500/20 bg-white/80 dark:bg-black/35 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -109,25 +106,6 @@ export function ExecutionStudio({
             ))}
           </div>
 
-          {/* Dark / Light Switch */}
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            title="Switch between Dark Shadow Mode and Clean Light Mode"
-            className="h-7 px-2.5 rounded-lg bg-white dark:bg-black/75 hover:bg-slate-100 dark:hover:bg-emerald-950/80 border border-slate-200 dark:border-emerald-500/25 text-[11px] font-mono font-medium text-slate-700 dark:text-emerald-300 flex items-center gap-1.5 transition shrink-0 whitespace-nowrap"
-          >
-            {theme === 'dark' ? (
-              <>
-                <Sun className="w-3.5 h-3.5" />
-                <span>Light</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5" />
-                <span>Dark</span>
-              </>
-            )}
-          </button>
         </div>
       </div>
 

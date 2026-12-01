@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { ChatCommandPane } from './components/ChatCommandPane';
 import { ExecutionStudio } from './components/ExecutionStudio';
-import { NavRail } from './components/NavRail';
-import { ShadowMatrixCanvas } from './components/ShadowMatrixCanvas';
+import { Sidebar } from './components/Sidebar';
+import { ResizeHandle, usePersistentFlag, usePersistentNumber } from './layout';
 import { BackendStatusModal } from './components/modals/BackendStatusModal';
 import { ChallengeModal } from './components/modals/ChallengeModal';
 import { ScreenCaptureModal } from './components/modals/ScreenCaptureModal';
@@ -22,6 +22,11 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>('dark');
   const [modelId, setModelId] = useState<AgentModelId>('claude');
   const [activeTab, setActiveTab] = useState<StudioTab>('investigate');
+  // Panels: widths are remembered; narrow windows start with the tools panel closed.
+  const [sidebarOpen, setSidebarOpen] = usePersistentFlag('ctfdeck.sidebar', true);
+  const [studioOpen, setStudioOpen] = usePersistentFlag('ctfdeck.studio', window.innerWidth >= 1150);
+  const [sidebarWidth, setSidebarWidth] = usePersistentNumber('ctfdeck.sidebarWidth', 264, 200, 400);
+  const [studioWidth, setStudioWidth] = usePersistentNumber('ctfdeck.studioWidth', 580, 380, 1000);
 
   const [isBusy, setIsBusy] = useState(false);
   const [isFetchingUrl, setIsFetchingUrl] = useState(false);
@@ -185,10 +190,14 @@ export default function App() {
   };
 
   /** Anything that runs tools: show the terminal, live output and Stop. */
-  const runTool = async (action: () => Promise<Challenge>, done: string) => {
+  const runTool = async (action: () => Promise<Challenge>, done: string, inline = false) => {
     setLive('');
     setRunning(true);
-    setActiveTab('terminal');
+    // A command approved in the chat shows its output in its own card.
+    if (!inline) {
+      setActiveTab('terminal');
+      setStudioOpen(true);
+    }
     try {
       const ok = await apply(action(), done);
       if (ok) setLive('');
@@ -226,7 +235,7 @@ export default function App() {
     const id = activeChallenge.id;
     try {
       if (decision === 'approved') {
-        await runTool(() => api.decide(id, approvalId, true), 'Command finished');
+        await runTool(() => api.decide(id, approvalId, true), 'Command finished', true);
       } else {
         await apply(api.decide(id, approvalId, false), 'Command rejected');
       }
@@ -330,104 +339,113 @@ export default function App() {
     );
   }
 
-  return (
-    <div
-      className="relative h-screen w-screen flex bg-slate-50 dark:bg-[#030504] text-slate-900 dark:text-emerald-50 text-[13.5px] antialiased selection:bg-emerald-500/30"
-    >
-      {/* Full-Screen Binary Rain Canvas */}
-      <ShadowMatrixCanvas theme={theme} />
+  const openStudioTab = (tab: StudioTab) => {
+    setActiveTab(tab);
+    setStudioOpen(true);
+  };
+  // The chat keeps at least 420 px: the tools panel cannot take more than what is left.
+  const maxStudio = Math.max(380, window.innerWidth - (sidebarOpen ? sidebarWidth : 0) - 420 - 8);
 
+  return (
+    <div className="relative h-screen w-screen flex bg-slate-50 dark:bg-[#0a0e0d] text-slate-900 dark:text-slate-100 text-[13.5px] antialiased selection:bg-emerald-500/30">
       {/* Drag & Drop Artifact Overlay */}
       {dragActive && (
-        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md border-2 border-dashed border-emerald-500 m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
+        <div className="fixed inset-0 z-50 bg-slate-950/90 border-2 border-dashed border-emerald-500 m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
           <div className="w-12 h-12 rounded-2xl bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center text-emerald-400 mb-3">
             <CloudUpload className="w-6 h-6" />
           </div>
-          <p className="text-sm font-semibold text-emerald-100">
-            Drop a challenge file
-          </p>
+          <p className="text-sm font-semibold text-emerald-100">Drop a challenge file</p>
           <p className="text-xs text-emerald-400/80 mt-1 font-mono">
             SHA-256, file type, strings and entropy, worked out on this computer
           </p>
         </div>
       )}
 
-      {/* 1. Slim 56px Left Navigation Rail */}
-      <NavRail
-        challenges={workspace.challenges}
-        activeChallengeId={activeChallenge.id}
-        activeTab={activeTab}
-        flagCount={activeChallenge.flags.length}
-        sseConnected={connected}
-        onOpenBench={() => api.openBench().catch((e) => showToast(String(e)))}
-        onSelectChallenge={handleSelectChallenge}
-        onOpenNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
-        onSwitchTab={setActiveTab}
+      {sidebarOpen && (
+        <>
+          <Sidebar
+            challenges={workspace.challenges}
+            activeChallengeId={activeChallenge.id}
+            theme={theme}
+            connected={connected}
+            width={sidebarWidth}
+            onSelectChallenge={handleSelectChallenge}
+            onOpenNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
+            onOpenScreenCapture={() => setShowCaptureModal(true)}
+            onOpenBench={() => api.openBench().catch((e) => showToast(String(e)))}
+            onOpenBackendStatus={() => setShowBackendModal(true)}
+            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onClose={() => setSidebarOpen(false)}
+          />
+          <ResizeHandle label="Resize the sidebar" onDrag={(dx) => setSidebarWidth((w) => w + dx)} />
+        </>
+      )}
+
+      <ChatCommandPane
+        theme={theme}
+        activeChallenge={activeChallenge}
+        modelId={modelId}
+        isBusy={isBusy}
+        resolvingApprovalId={resolvingApprovalId}
+        pendingPrompt={pendingPrompt}
+        live={live}
+        sidebarOpen={sidebarOpen}
+        studioOpen={studioOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleStudio={() => setStudioOpen((v) => !v)}
+        onOpenStudioTab={openStudioTab}
+        onSelectModel={setModelId}
+        onOpenChallengeModal={(editMode) => setChallengeModalState({ open: true, editMode })}
+        onSendCommand={(prompt) => handleSendCommand(prompt)}
+        onStop={() => api.stop().catch((e) => showToast(String(e)))}
+        onResolveApproval={handleResolveApproval}
+        onPickFile={handlePickFile}
+        onOpenInBench={(program, args) => api.openBench(program, args).catch((e) => showToast(String(e)))}
         onOpenScreenCapture={() => setShowCaptureModal(true)}
-        onOpenBackendStatus={() => setShowBackendModal(true)}
+        onConnectionChange={(state) => {
+          if (state.current !== host) {
+            setWorkspace(null);
+            setHost(state.current);
+          }
+        }}
+        onReplayWebScan={() => {
+          setActiveTab('web');
+          setStudioOpen(true);
+          handleFetchUrl(activeChallenge.targetUrl);
+        }}
       />
 
-      {/* 2 & 3. Split Workspace Panes */}
-      <div
-        className="relative z-20 flex-1 flex flex-col lg:flex-row min-w-0 h-full overflow-hidden"
-      >
-        <ChatCommandPane
-          theme={theme}
-          challenges={workspace.challenges}
-          activeChallenge={activeChallenge}
-          modelId={modelId}
-          isBusy={isBusy}
-          resolvingApprovalId={resolvingApprovalId}
-          pendingPrompt={pendingPrompt}
-          onSelectModel={setModelId}
-          onSelectChallenge={handleSelectChallenge}
-          onOpenChallengeModal={(editMode) =>
-            setChallengeModalState({ open: true, editMode })
-          }
-          onSendCommand={(prompt) => handleSendCommand(prompt)}
-          onStop={() => api.stop().catch((e) => showToast(String(e)))}
-          onResolveApproval={handleResolveApproval}
-          onPickFile={handlePickFile}
-          onOpenInBench={(program, args) => api.openBench(program, args).catch((e) => showToast(String(e)))}
-          onOpenScreenCapture={() => setShowCaptureModal(true)}
-          onConnectionChange={(state) => {
-            if (state.current !== host) {
-              setWorkspace(null);
-              setHost(state.current);
-            }
-          }}
-          onReplayWebScan={() => {
-            setActiveTab('web');
-            handleFetchUrl(activeChallenge.targetUrl);
-          }}
-        />
-
-        <ExecutionStudio
-          challenge={activeChallenge}
-          activeTab={activeTab}
-          theme={theme}
-          modelId={modelId}
-          isBusy={isBusy}
-          isFetching={isFetchingUrl}
-          scanPulseKey={scanPulseKey}
-          onSwitchTab={setActiveTab}
-          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          onFetchUrl={handleFetchUrl}
-          onWork={work}
-          onUpdate={replaceChallengeInState}
-          onToast={showToast}
-          onFlagState={(value, state) => apply(api.record('flag_state', { id: activeChallenge.id, value, state }))}
-          live={live}
-          running={running}
-          onTriage={() => runTool(() => api.triage(activeChallenge.id), 'Triage finished')}
-          onRun={(line) => runTool(() => api.run(activeChallenge.id, line), 'Command finished')}
-          onStop={() => api.stop().catch((e) => showToast(String(e)))}
-          onSaveNotes={handleSaveNotes}
-          onAddFlag={handleAddFlag}
-          onDecodeCipher={handleDecodeCipher}
-          onCopyText={handleCopyText}
-        />
-      </div>
+      {studioOpen && (
+        <>
+          <ResizeHandle label="Resize the tools panel" onDrag={(dx) => setStudioWidth((w) => Math.min(maxStudio, w - dx))} />
+          <div style={{ width: Math.min(studioWidth, maxStudio) }} className="shrink-0 h-full min-w-0">
+            <ExecutionStudio
+              challenge={activeChallenge}
+              activeTab={activeTab}
+              theme={theme}
+              modelId={modelId}
+              isBusy={isBusy}
+              isFetching={isFetchingUrl}
+              scanPulseKey={scanPulseKey}
+              onSwitchTab={setActiveTab}
+              onFetchUrl={handleFetchUrl}
+              onWork={work}
+              onUpdate={replaceChallengeInState}
+              onToast={showToast}
+              onFlagState={(value, state) => apply(api.record('flag_state', { id: activeChallenge.id, value, state }))}
+              live={live}
+              running={running}
+              onTriage={() => runTool(() => api.triage(activeChallenge.id), 'Triage finished')}
+              onRun={(line) => runTool(() => api.run(activeChallenge.id, line), 'Command finished')}
+              onStop={() => api.stop().catch((e) => showToast(String(e)))}
+              onSaveNotes={handleSaveNotes}
+              onAddFlag={handleAddFlag}
+              onDecodeCipher={handleDecodeCipher}
+              onCopyText={handleCopyText}
+            />
+          </div>
+        </>
+      )}
 
       {/* Modals */}
       <ScreenCaptureModal
@@ -450,7 +468,7 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed top-4 right-4 z-50 px-3.5 py-2 rounded-xl smoked-glass-heavy border border-emerald-500/60 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium shadow-toxic-glow flex items-center gap-2">
+        <div className="fixed top-4 right-4 z-50 px-3.5 py-2 rounded-xl bg-white dark:bg-[#0f1513] border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium shadow-lg flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-500" />
           <span>{toastMsg}</span>
         </div>
