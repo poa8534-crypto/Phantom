@@ -196,6 +196,8 @@ pub fn voice_send(window: AppHandle, voice: State<Voice>, command: Value) -> Rep
 #[tauri::command]
 pub fn overlay_show(app: AppHandle) -> Reply<()> {
     let win = app.get_webview_window("overlay").ok_or("there is no overlay window")?;
+    // Show first: a window that is not on screen yet has no size, which centred it by its left edge.
+    win.show().map_err(|e| e.to_string())?;
     if let (Ok(Some(monitor)), Ok(size)) = (win.primary_monitor(), win.outer_size()) {
         let screen = monitor.size();
         let at = monitor.position();
@@ -204,8 +206,7 @@ pub fn overlay_show(app: AppHandle) -> Reply<()> {
         let y = at.y + screen.height as i32 - size.height as i32 - margin;
         let _ = win.set_position(PhysicalPosition::new(x, y));
     }
-    win.show().map_err(|e| e.to_string())?;
-    // After showing, not before: the window must exist on screen for clicks to be told to pass through it.
+    // Clicks go through it: also only once it is on screen.
     let _ = win.set_ignore_cursor_events(true);
     Ok(())
 }
