@@ -116,7 +116,7 @@ impl Service {
             None => llm::claude(request, on_text),
             Some(local) => {
                 let mut keeper = lock(&self.model);
-                keeper.ensure_with(provider, &local, || check_other_local(&paths, provider))?;
+                keeper.ensure_with(provider, &local, &request.cancel, || check_other_local(&paths, provider))?;
                 *lock(&self.answering) = Some(provider);
                 let reply = keeper.complete(provider, &local, request, on_text);
                 *lock(&self.answering) = None;

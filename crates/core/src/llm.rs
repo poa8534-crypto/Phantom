@@ -107,6 +107,9 @@ pub struct Server {
     children: Vec<Child>,
     /// Where this server's temperature guard writes, if one was started.
     watch_log: Option<PathBuf>,
+    /// It answered `/health` once: loaded. False while it is still loading.
+    ready: bool,
+    started: Instant,
 }
 
 impl Server {
@@ -184,8 +187,16 @@ impl LocalModel {
 
     /// Load the model unless its server already answers.
     pub fn start(&self) -> Result<Server> {
-        let mut server = Server { children: Vec::new(), watch_log: None };
+        let mut server = self.spawn()?;
+        self.wait_ready(&mut server, &AtomicBool::new(false))?;
+        Ok(server)
+    }
+
+    /// Start the server unless one already answers. It may still be loading when this returns.
+    fn spawn(&self) -> Result<Server> {
+        let mut server = Server { children: Vec::new(), watch_log: None, ready: false, started: Instant::now() };
         if self.healthy() {
+            server.ready = true;
             return Ok(server);
         }
         if !self.server.is_file() {
@@ -206,20 +217,37 @@ impl LocalModel {
             server.children.push(process::spawn_detached(&mut command)?);
             server.watch_log = Some(self.watch_log.clone());
         }
-        let started = Instant::now();
-        while !self.healthy() {
-            if server.children[0].try_wait()?.is_some() {
-                if server.wait_overheated() {
-                    return Err(Box::new(Overheated));
-                }
-                return Err(format!("the model server stopped; see {}", self.log.display()).into());
-            }
-            if started.elapsed() > Duration::from_secs(300) {
-                return Err("the model did not load within 5 minutes".into());
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
         Ok(server)
+    }
+
+    /// Wait until the server answers. A cancel returns "stopped" within about 100 ms and leaves it loading, so
+    /// the next question can use it instead of starting again.
+    fn wait_ready(&self, server: &mut Server, cancel: &AtomicBool) -> Result<()> {
+        let mut next_check = Instant::now();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("stopped".into());
+            }
+            if Instant::now() >= next_check {
+                if self.healthy() {
+                    server.ready = true;
+                    return Ok(());
+                }
+                if let Some(child) = server.children.first_mut()
+                    && child.try_wait()?.is_some()
+                {
+                    if server.wait_overheated() {
+                        return Err(Box::new(Overheated));
+                    }
+                    return Err(format!("the model server stopped; see {}", self.log.display()).into());
+                }
+                if server.started.elapsed() > Duration::from_secs(300) {
+                    return Err("the model did not load within 5 minutes".into());
+                }
+                next_check = Instant::now() + Duration::from_millis(500);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Appended to, so an earlier overheat is still there after a restart.
@@ -266,20 +294,40 @@ impl LocalModel {
             body["response_format"] = json!({"type": "json_schema",
                 "json_schema": {"name": "reply", "strict": true, "schema": schema}});
         }
-        let response = ureq::post(&self.url("/v1/chat/completions"))
-            .timeout(Duration::from_secs(1800))
-            .set("Authorization", &format!("Bearer {}", key.trim()))
-            .set("Content-Type", "application/json")
-            .send_string(&body.to_string());
-        let response = match response {
-            Ok(r) => r,
-            Err(ureq::Error::Status(code, r)) => {
-                let why = r.into_string().unwrap_or_default();
-                return Err(format!("model server error {code}: {why}").into());
+        // The request runs on its own thread and hands over the reply line by line, so a cancel is seen at once,
+        // even while the server is still reading a long prompt and has sent nothing yet. When the reader gives up,
+        // that thread's next hand-over fails and it drops the connection, which stops the server generating.
+        let (lines, rx) = std::sync::mpsc::channel::<Result<String>>();
+        let url = self.url("/v1/chat/completions");
+        let auth = format!("Bearer {}", key.trim());
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            let response = ureq::post(&url)
+                .timeout(Duration::from_secs(1800))
+                .set("Authorization", &auth)
+                .set("Content-Type", "application/json")
+                .send_string(&body);
+            let response = match response {
+                Ok(r) => r,
+                Err(ureq::Error::Status(code, r)) => {
+                    let why = r.into_string().unwrap_or_default();
+                    let _ = lines.send(Err(format!("model server error {code}: {why}").into()));
+                    return;
+                }
+                Err(e) => {
+                    let _ = lines.send(Err(e.into()));
+                    return;
+                }
+            };
+            for line in BufReader::new(response.into_reader()).lines() {
+                let line = line.map_err(|e| format!("the model server's reply broke off: {e}").into());
+                let failed = line.is_err();
+                if lines.send(line).is_err() || failed {
+                    return;
+                }
             }
-            Err(e) => return Err(e.into()),
-        };
-        read_stream(BufReader::new(response.into_reader()), &request.cancel, on_text)
+        });
+        read_stream(&rx, &request.cancel, on_text)
     }
 }
 
@@ -366,22 +414,32 @@ impl Keeper {
 
     /// Ensure `provider` is loaded and alive, unloading any other server first.
     pub fn ensure(&mut self, provider: Provider, model: &LocalModel) -> Result<()> {
-        self.ensure_with(provider, model, || Ok(()))
+        self.ensure_with(provider, model, &AtomicBool::new(false), || Ok(()))
     }
 
-    /// Like `ensure`, running `before_start` after dropping any old server and before `model.start()`.
+    /// Like `ensure`, running `before_start` after dropping any old server and before the new one starts.
+    /// `cancel` is checked between the steps and while the model loads: a cancelled load returns "stopped" and
+    /// keeps loading in the background, so the next question waits for it instead of starting it again.
     pub fn ensure_with(
         &mut self,
         provider: Provider,
         model: &LocalModel,
+        cancel: &AtomicBool,
         before_start: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         self.check_cooling()?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
         if let Some((current, server)) = &mut self.loaded
             && *current == provider
-            && server.alive(model)
         {
-            return Ok(());
+            if !server.ready && server.process_running() {
+                return self.finish_loading(model, cancel);
+            }
+            if server.ready && server.alive(model) {
+                return Ok(());
+            }
         }
         if let Some((_, mut old)) = self.loaded.take() {
             // Only wait up to 1 s for the watcher when the server process is already dead.
@@ -398,17 +456,29 @@ impl Keeper {
             }
         }
         before_start()?;
-        match model.start() {
-            Ok(server) => {
-                self.loaded = Some((provider, server));
-                Ok(())
-            }
-            Err(e) if e.downcast_ref::<Overheated>().is_some() => {
-                self.start_cooling(Some(&model.watch_log));
-                self.check_cooling()?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+        self.loaded = Some((provider, model.spawn()?));
+        self.finish_loading(model, cancel)
+    }
+
+    /// Wait for the server in `loaded` to answer. Cancelled: it keeps loading. Failed: it is dropped.
+    fn finish_loading(&mut self, model: &LocalModel, cancel: &AtomicBool) -> Result<()> {
+        let Some((_, server)) = &mut self.loaded else {
+            return Err("no model is loading".into());
+        };
+        match model.wait_ready(server, cancel) {
+            Ok(()) => Ok(()),
+            Err(e) if cancel.load(Ordering::Relaxed) => Err(e),
+            Err(e) => {
+                self.loaded = None; // stops what is left of it
+                if e.downcast_ref::<Overheated>().is_some() {
+                    self.start_cooling(Some(&model.watch_log));
+                    self.check_cooling()?;
+                }
                 Err(e)
             }
-            Err(e) => Err(e),
         }
     }
 
@@ -463,20 +533,26 @@ impl Keeper {
     }
 }
 
-/// Read server-sent events from an OpenAI-style streaming reply.
+/// Read server-sent events from an OpenAI-style streaming reply, a line at a time from `lines`. The cancel flag
+/// is checked every 100 ms, whether or not anything arrives.
 fn read_stream(
-    reader: impl BufRead,
+    lines: &std::sync::mpsc::Receiver<Result<String>>,
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<String> {
+    use std::sync::mpsc::RecvTimeoutError;
     let mut reply = String::new();
     let mut cut_off = false;
-    for line in reader.lines() {
-        // Returning drops the connection, which makes the server stop generating.
+    loop {
+        // Returning drops the receiver, so the request's thread drops the connection.
         if cancel.load(Ordering::Relaxed) {
             return Err("stopped".into());
         }
-        let line = line.map_err(|e| format!("the model server's reply broke off: {e}"))?;
+        let line = match lines.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => line?,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
         if data == "[DONE]" {
             if cut_off {
@@ -814,6 +890,89 @@ S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
         }
     }
 
+    /// The lines of `text`, as the request's thread would hand them over.
+    fn lines_of(text: &str) -> std::sync::mpsc::Receiver<Result<String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for line in text.lines() {
+            tx.send(Ok(line.to_string())).unwrap();
+        }
+        rx
+    }
+
+    #[test]
+    fn a_cancel_reaches_a_reply_that_has_not_started() {
+        // Nothing ever arrives (the server is still reading the prompt): the cancel must still be seen.
+        let (_tx, rx) = std::sync::mpsc::channel::<Result<String>>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let err = read_stream(&rx, &cancel, &mut |_| {}).unwrap_err().to_string();
+        assert_eq!(err, "stopped");
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_cancel_reaches_a_model_that_is_loading_or_reading_the_prompt() {
+        // Loading: a server that never answers /health.
+        let dir = temp_dir("cancel-load");
+        let server = dir.join("server.sh");
+        let starts = dir.join("starts.log");
+        write_executable(
+            &server,
+            &format!("#!/bin/sh\necho $$ >> \"{}\"\nexec python3 -c \"import time; time.sleep(60)\"\n", starts.display()),
+        );
+        let key_file = dir.join("api-key");
+        std::fs::write(&key_file, "test-key").unwrap();
+        let model = LocalModel {
+            port: free_port(),
+            server,
+            key_file,
+            watcher: dir.join("no-watcher"),
+            log: dir.join("server.log"),
+            watch_log: dir.join("watch.log"),
+            args: &[],
+        };
+        let mut keeper = Keeper::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let err = keeper.ensure_with(Provider::Inkling, &model, &cancel, || Ok(())).unwrap_err().to_string();
+        assert_eq!(err, "stopped");
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        // It keeps loading for the next question rather than being started again.
+        assert_eq!(keeper.loaded(), Some(Provider::Inkling));
+        let err = keeper.ensure_with(Provider::Inkling, &model, &cancel, || Ok(())).unwrap_err().to_string();
+        assert_eq!(err, "stopped");
+        assert_eq!(start_count(&starts), 1);
+        keeper.unload();
+
+        // Reading the prompt: the fake server waits 10 s before its first byte.
+        let fake = setup_fake(&dir, free_port(), false);
+        let mut keeper = Keeper::new();
+        keeper.ensure(Provider::Inkling, &fake.model).unwrap();
+        std::fs::write(&fake.trigger, "").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let err = keeper.complete(Provider::Inkling, &fake.model, &test_request(cancel), &mut |_| {}).unwrap_err().to_string();
+        assert_eq!(err, "stopped");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        keeper.unload();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn reads_streamed_replies() {
         let no = AtomicBool::new(false);
@@ -822,13 +981,13 @@ S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
                   data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\
                   data: [DONE]\n";
         let mut seen = String::new();
-        assert_eq!(read_stream(ok.as_bytes(), &no, &mut |t| seen += t).unwrap(), "hello");
+        assert_eq!(read_stream(&lines_of(ok), &no, &mut |t| seen += t).unwrap(), "hello");
         assert_eq!(seen, "hello");
         let yes = AtomicBool::new(true);
-        assert!(read_stream(ok.as_bytes(), &yes, &mut |_| {}).is_err());
+        assert!(read_stream(&lines_of(ok), &yes, &mut |_| {}).is_err());
         let broken = "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n";
-        assert!(read_stream(broken.as_bytes(), &no, &mut |_| {}).is_err());
-        assert!(read_stream("data: [DONE]\n".as_bytes(), &no, &mut |_| {}).is_err());
+        assert!(read_stream(&lines_of(broken), &no, &mut |_| {}).is_err());
+        assert!(read_stream(&lines_of("data: [DONE]\n"), &no, &mut |_| {}).is_err());
     }
 
     #[test]
