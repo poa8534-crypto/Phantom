@@ -1,0 +1,170 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    font-family: var(--font-sans);
+  }
+}
+
+/* Custom slim scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(16, 185, 129, 0.28);
+  border-radius: 9999px;
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(16, 185, 129, 0.5);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.2);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+/* Smoked glass surfaces */
+.dark .smoked-glass {
+  background: rgba(6, 10, 8, 0.84);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.smoked-glass {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.dark .smoked-glass-chat {
+  background: rgba(5, 8, 7, 0.42);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+.smoked-glass-chat {
+  background: rgba(248, 250, 252, 0.84);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.dark .chat-card-obsidian {
+  background: rgba(8, 13, 10, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+}
+.chat-card-obsidian {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.dark .smoked-glass-heavy {
+  background: rgba(5, 9, 7, 0.94);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.smoked-glass-heavy {
+  background: #ffffff;
+  box-shadow: 0 18px 44px -8px rgba(15, 23, 42, 0.16);
+}
+
+/* Subtle CRT scanline overlay for Dark Shadow Mode */
+.crt-overlay {
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.22) 3px,
+    rgba(0, 0, 0, 0.22) 4px
+  );
+}
+
+@keyframes pulseDot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+}
+.pulse-dot {
+  animation: pulseDot 2.2s infinite ease-in-out;
+}
+
+@keyframes scanSweep {
+  0% {
+    transform: translateY(0px);
+    opacity: 0.75;
+  }
+  50% {
+    transform: translateY(230px);
+    opacity: 0.35;
+  }
+  100% {
+    transform: translateY(0px);
+    opacity: 0.75;
+  }
+}
+.ai-scan-line {
+  top: 0;
+  will-change: transform;
+  animation: scanSweep 5.5s infinite ease-in-out;
+}
+
+.ai-cursor-transition {
+  transition:
+    top 0.55s cubic-bezier(0.22, 1, 0.36, 1),
+    left 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.node-card {
+  transition: transform 0.16s ease, opacity 0.16s ease;
+  cursor: pointer;
+}
+.node-card:hover rect.node-box {
+  stroke: #10b981;
+  stroke-width: 1.75;
+}
+
+.shadow-toxic-glow {
+  box-shadow: 0 0 24px -4px rgba(16, 185, 129, 0.25);
+}
+.shadow-crimson-glow {
+  box-shadow: 0 0 28px -4px rgba(255, 30, 39, 0.32);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-scan-line,
+  .pulse-dot {
+    animation: none;
+  }
+}
+
+/* Make native drop-downs and scroll bars follow the theme. */
+:root { color-scheme: light; }
+.dark { color-scheme: dark; }
+
+/* Speed: blurring what lies behind redraws it on every frame, which WebKitGTK
+   does on the processor. The panels are opaque enough without it. */
+*, *::before, *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.pulse-dot { animation: none !important; }

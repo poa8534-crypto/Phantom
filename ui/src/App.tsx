@@ -1,0 +1,429 @@
+import { CloudUpload } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from './api';
+import { ChatCommandPane } from './components/ChatCommandPane';
+import { ExecutionStudio } from './components/ExecutionStudio';
+import { NavRail } from './components/NavRail';
+import { ShadowMatrixCanvas } from './components/ShadowMatrixCanvas';
+import { BackendStatusModal } from './components/modals/BackendStatusModal';
+import { ChallengeModal } from './components/modals/ChallengeModal';
+import { ScreenCaptureModal } from './components/modals/ScreenCaptureModal';
+import type {
+  AgentModelId,
+  Challenge,
+  ChallengeCategory,
+  StudioTab,
+  ThemeMode,
+  WorkspaceState,
+} from './types';
+
+export default function App() {
+  const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
+  const [theme, setTheme] = useState<ThemeMode>('dark');
+  const [modelId, setModelId] = useState<AgentModelId>('claude');
+  const [activeTab, setActiveTab] = useState<StudioTab>('investigate');
+
+  const [isBusy, setIsBusy] = useState(false);
+  const [isFetchingUrl, setIsFetchingUrl] = useState(false);
+  const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(null);
+  // Newest output of the tool that is running now.
+  const [live, setLive] = useState('');
+  const [running, setRunning] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [scanPulseKey, setScanPulseKey] = useState(0);
+
+  const [dragActive, setDragActive] = useState(false);
+
+  const [showCaptureModal, setShowCaptureModal] = useState(false);
+  const [challengeModalState, setChallengeModalState] = useState<{
+    open: boolean;
+    editMode: boolean;
+  }>({ open: false, editMode: false });
+  const [showBackendModal, setShowBackendModal] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [failure, setFailure] = useState('');
+  const [pendingPrompt, setPendingPrompt] = useState('');
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    // Errors stay long enough to be read.
+    setTimeout(() => {
+      setToastMsg((cur) => (cur === msg ? null : cur));
+    }, msg.length > 40 ? 8000 : 2600);
+  }, []);
+
+  // Sync Tailwind v4 .dark class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [theme]);
+
+  // Which machine is doing the work: null means this one.
+  const [host, setHost] = useState<string | null>(null);
+
+  /** Load the saved challenges, keeping the open one if it is still there. */
+  const reload = useCallback(async () => {
+    try {
+      const data = await api.workspace();
+      setWorkspace((prev) => {
+        const keep = data.challenges.some((c) => c.id === prev?.activeChallengeId);
+        return keep ? { ...data, activeChallengeId: prev!.activeChallengeId } : data;
+      });
+      setConnected(true);
+      setFailure('');
+    } catch (e) {
+      setConnected(false);
+      setFailure(String(e));
+      showToast(String(e));
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    reload();
+    if (!host) return;
+    // Pick up what was done on the host itself.
+    const timer = setInterval(() => {
+      if (!document.hidden && !busyRef.current) reload();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [host, reload]);
+
+  const activeChallenge: Challenge | undefined =
+    workspace?.challenges.find((c) => c.id === workspace.activeChallengeId) ||
+    workspace?.challenges[0];
+  const busyRef = useRef(false);
+  const activeId = useRef('');
+  activeId.current = activeChallenge?.id ?? '';
+  busyRef.current = isBusy || running || isFetchingUrl || resolvingApprovalId !== null;
+
+  const replaceChallengeInState = useCallback((updated: Challenge) => {
+    setWorkspace((prev) => {
+      if (!prev) return prev;
+      const exists = prev.challenges.some((c) => c.id === updated.id);
+      const nextChallenges = exists
+        ? prev.challenges.map((c) => (c.id === updated.id ? updated : c))
+        : [...prev.challenges, updated];
+      return { ...prev, challenges: nextChallenges };
+    });
+  }, []);
+
+  /** Run a backend action, show its result, and report failures. */
+  const apply = useCallback(
+    async (action: Promise<Challenge>, done?: string) => {
+      try {
+        replaceChallengeInState(await action);
+        setScanPulseKey((k) => k + 1);
+        if (done) showToast(done);
+        return true;
+      } catch (e) {
+        showToast(String(e));
+        return false;
+      }
+    },
+    [replaceChallengeInState, showToast],
+  );
+
+  const addFile = useCallback(
+    async (path: string) => {
+      const id = activeId.current;
+      if (!id) return;
+      if (await apply(api.addFile(id, path), 'File examined')) setActiveTab('graphs');
+    },
+    [apply],
+  );
+
+  useEffect(() => {
+    const listeners = [
+      api.onChallenge(replaceChallengeInState),
+      api.onOutput((id, text) => {
+        if (id === activeId.current) setLive((old) => (old + text).slice(-20000));
+      }),
+      api.onFileDrag(setDragActive, addFile),
+    ];
+    return () => {
+      listeners.forEach((l) => l.then((stop) => stop()));
+    };
+  }, [replaceChallengeInState, addFile]);
+
+  const handleSelectChallenge = (id: string) => {
+    setLive('');
+    setPendingPrompt('');
+    setWorkspace((prev) => (prev ? { ...prev, activeChallengeId: id } : prev));
+  };
+
+  /** Returns false if it failed, so the question can be put back. */
+  const handleSendCommand = async (prompt: string, imageBase64?: string) => {
+    if (!activeChallenge || isBusy || running) return false;
+    setIsBusy(true);
+    setPendingPrompt(prompt);
+    const ok = await apply(api.ask(activeChallenge.id, modelId, prompt, imageBase64));
+    setPendingPrompt('');
+    setIsBusy(false);
+    return ok;
+  };
+
+  /** Anything that runs tools: show the terminal, live output and Stop. */
+  const runTool = async (action: () => Promise<Challenge>, done: string) => {
+    setLive('');
+    setRunning(true);
+    setActiveTab('terminal');
+    const ok = await apply(action(), done);
+    setRunning(false);
+    if (ok) setLive('');
+    return ok;
+  };
+
+  /** A long action whose result is a challenge, or nothing. */
+  const work = async (action: () => Promise<unknown>, done: string) => {
+    setRunning(true);
+    setLive('');
+    try {
+      const result = (await action()) as Challenge | null;
+      if (result?.id) replaceChallengeInState(result);
+      showToast(done);
+      return true;
+    } catch (e) {
+      showToast(String(e));
+      // Show whatever was recorded before it failed.
+      reload();
+      return false;
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const handleResolveApproval = async (
+    approvalId: string,
+    decision: 'approved' | 'rejected'
+  ) => {
+    if (!activeChallenge) return;
+    setResolvingApprovalId(approvalId);
+    const id = activeChallenge.id;
+    if (decision === 'approved') {
+      await runTool(() => api.decide(id, approvalId, true), 'Command finished');
+    } else {
+      await apply(api.decide(id, approvalId, false), 'Command rejected');
+    }
+    setResolvingApprovalId(null);
+  };
+
+  const handleFetchUrl = async (url: string) => {
+    if (!activeChallenge) return;
+    setIsFetchingUrl(true);
+    await apply(api.fetchUrl(activeChallenge.id, url), `Fetched ${url}`);
+    setIsFetchingUrl(false);
+  };
+
+  const handlePickFile = async () => {
+    const path = await api.pickFile();
+    if (path) await addFile(path);
+  };
+
+  const handleSaveChallengeForm = async (payload: {
+    name: string;
+    category: ChallengeCategory;
+    targetUrl: string;
+    statement: string;
+    extra: Record<string, string>;
+  }) => {
+    const { extra, ...main } = payload;
+    if (challengeModalState.editMode && activeChallenge) {
+      return apply(api.update(activeChallenge.id, { ...main, ...extra }), 'Challenge updated');
+    }
+    try {
+      const { state, id } = await api.create(
+        payload.name,
+        payload.category,
+        payload.targetUrl,
+        payload.statement,
+      );
+      setWorkspace({ ...state, activeChallengeId: id });
+      replaceChallengeInState(await api.update(id, extra));
+      showToast(`Created "${payload.name}"`);
+      return true;
+    } catch (e) {
+      showToast(String(e));
+      return false;
+    }
+  };
+
+  const handleSaveNotes = useCallback(
+    async (id: string, notes: string) => apply(api.update(id, { notes })),
+    [apply]
+  );
+
+  const handleAddFlag = async (value: string, source: string) => {
+    if (activeChallenge) await apply(api.addFlag(activeChallenge.id, value, source), `Recorded ${value}`);
+  };
+
+  const handleDecodeCipher = async (payload: string, method: string) => {
+    if (!activeChallenge) return { methodUsed: method, decoded: '' };
+    try {
+      const data = await api.decode(activeChallenge.id, payload, method);
+      replaceChallengeInState(data.challenge);
+      return data.decoded;
+    } catch (e) {
+      return { methodUsed: method, decoded: String(e) };
+    }
+  };
+
+  const handleCopyText = async (val: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast(`Copied ${val}`);
+    } catch {
+      showToast('Copy unavailable');
+    }
+  };
+
+  if (!workspace || !activeChallenge) {
+    return (
+      <div className="h-screen w-screen bg-[#030504] text-emerald-300 font-mono text-xs flex items-center justify-center">
+        <div className="space-y-3 text-center">
+          <div>{failure || 'Opening CTFDeck...'}</div>
+          {failure && host && (
+            <button
+              type="button"
+              className="underline"
+              onClick={() => api.useHost(null).then(() => { setFailure(''); setHost(null); })}
+            >
+              Work on this computer instead
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="relative h-screen w-screen flex bg-slate-50 dark:bg-[#030504] text-slate-900 dark:text-emerald-50 text-[13.5px] antialiased selection:bg-emerald-500/30"
+    >
+      {/* Full-Screen Binary Rain Canvas */}
+      <ShadowMatrixCanvas theme={theme} />
+
+      {/* Drag & Drop Artifact Overlay */}
+      {dragActive && (
+        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md border-2 border-dashed border-emerald-500 m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
+          <div className="w-12 h-12 rounded-2xl bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center text-emerald-400 mb-3">
+            <CloudUpload className="w-6 h-6" />
+          </div>
+          <p className="text-sm font-semibold text-emerald-100">
+            Drop a challenge file
+          </p>
+          <p className="text-xs text-emerald-400/80 mt-1 font-mono">
+            SHA-256, file type, strings and entropy, worked out on this computer
+          </p>
+        </div>
+      )}
+
+      {/* 1. Slim 56px Left Navigation Rail */}
+      <NavRail
+        challenges={workspace.challenges}
+        activeChallengeId={activeChallenge.id}
+        activeTab={activeTab}
+        flagCount={activeChallenge.flags.length}
+        sseConnected={connected}
+        onOpenBench={() => api.openBench().catch((e) => showToast(String(e)))}
+        onSelectChallenge={handleSelectChallenge}
+        onOpenNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
+        onSwitchTab={setActiveTab}
+        onOpenScreenCapture={() => setShowCaptureModal(true)}
+        onOpenBackendStatus={() => setShowBackendModal(true)}
+      />
+
+      {/* 2 & 3. Split Workspace Panes */}
+      <div
+        className="relative z-20 flex-1 flex flex-col lg:flex-row min-w-0 h-full overflow-hidden"
+      >
+        <ChatCommandPane
+          theme={theme}
+          challenges={workspace.challenges}
+          activeChallenge={activeChallenge}
+          modelId={modelId}
+          isBusy={isBusy}
+          resolvingApprovalId={resolvingApprovalId}
+          pendingPrompt={pendingPrompt}
+          onSelectModel={setModelId}
+          onSelectChallenge={handleSelectChallenge}
+          onOpenChallengeModal={(editMode) =>
+            setChallengeModalState({ open: true, editMode })
+          }
+          onSendCommand={(prompt) => handleSendCommand(prompt)}
+          onStop={() => api.stop()}
+          onResolveApproval={handleResolveApproval}
+          onPickFile={handlePickFile}
+          onOpenInBench={(program, args) => api.openBench(program, args).catch((e) => showToast(String(e)))}
+          onOpenScreenCapture={() => setShowCaptureModal(true)}
+          onConnectionChange={(state) => {
+            if (state.current !== host) {
+              setWorkspace(null);
+              setHost(state.current);
+            }
+          }}
+          onReplayWebScan={() => {
+            setActiveTab('web');
+            handleFetchUrl(activeChallenge.targetUrl);
+          }}
+        />
+
+        <ExecutionStudio
+          challenge={activeChallenge}
+          activeTab={activeTab}
+          theme={theme}
+          modelId={modelId}
+          isBusy={isBusy}
+          isFetching={isFetchingUrl}
+          scanPulseKey={scanPulseKey}
+          onSwitchTab={setActiveTab}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onFetchUrl={handleFetchUrl}
+          onWork={work}
+          onUpdate={replaceChallengeInState}
+          onToast={showToast}
+          onFlagState={(value, state) => apply(api.record('flag_state', { id: activeChallenge.id, value, state }))}
+          live={live}
+          running={running}
+          onTriage={() => runTool(() => api.triage(activeChallenge.id), 'Triage finished')}
+          onRun={(line) => runTool(() => api.run(activeChallenge.id, line), 'Command finished')}
+          onStop={() => api.stop()}
+          onSaveNotes={handleSaveNotes}
+          onAddFlag={handleAddFlag}
+          onDecodeCipher={handleDecodeCipher}
+          onCopyText={handleCopyText}
+        />
+      </div>
+
+      {/* Modals */}
+      <ScreenCaptureModal
+        open={showCaptureModal}
+        challenge={activeChallenge}
+        onClose={() => setShowCaptureModal(false)}
+        onSendCapture={(note, image) => handleSendCommand(note, image)}
+        local={modelId !== 'claude'}
+      />
+
+      <ChallengeModal
+        open={challengeModalState.open}
+        editMode={challengeModalState.editMode}
+        activeChallenge={activeChallenge}
+        onClose={() => setChallengeModalState({ open: false, editMode: false })}
+        onSave={handleSaveChallengeForm}
+      />
+
+      <BackendStatusModal open={showBackendModal} onClose={() => setShowBackendModal(false)} />
+
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed top-4 right-4 z-50 px-3.5 py-2 rounded-xl smoked-glass-heavy border border-emerald-500/60 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium shadow-toxic-glow flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
+    </div>
+  );
+}

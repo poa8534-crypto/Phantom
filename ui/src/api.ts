@@ -1,0 +1,147 @@
+// Everything the interface asks of the Rust backend.
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import type { AgentModelId, Challenge, WorkspaceState } from './types';
+
+const TIME_KEYS = new Set(['timestamp', 'createdAt', 'uploadedAt', 'discoveredAt', 'lastScannedAt']);
+
+// The backend sends times as milliseconds in a string.
+function readable<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(readable) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, v]) => [
+        key,
+        TIME_KEYS.has(key) && typeof v === 'string' && /^\d+$/.test(v)
+          ? new Date(Number(v)).toTimeString().slice(0, 5)
+          : readable(v),
+      ]),
+    ) as T;
+  }
+  return value;
+}
+
+// Actions run on this computer, or on the paired host chosen in the menu.
+const call = async <T>(command: string, args: Record<string, unknown> = {}) =>
+  readable(await invoke<T>('call', { command, args }));
+
+export interface Routing {
+  routes: Record<string, string>;
+  offline: boolean;
+}
+
+export interface HttpRequest {
+  method: string;
+  url: string;
+  headers: string;
+  body: string;
+  follow: boolean;
+  insecure: boolean;
+}
+
+export interface RemoteState {
+  terminal: boolean;
+  current: string | null;
+  hosts: { name: string; address: string }[];
+  sharing: boolean;
+  wanted: boolean;
+  address: string | null;
+  code: string;
+}
+
+export interface WindowInfo {
+  id: number;
+  title: string;
+  application: string;
+}
+
+export interface Doctor {
+  models: { name: string; ready: boolean; loaded: boolean }[];
+  kits: { category: string; ready: number; total: number; missing: string[] }[];
+}
+
+export const api = {
+  workspace: () => call<WorkspaceState>('workspace'),
+  create: (name: string, category: string, target: string, statement: string) =>
+    call<{ state: WorkspaceState; id: string }>('create_challenge', { name, category, target, statement }),
+  update: (id: string, patch: Record<string, string>) => call<Challenge>('update_challenge', { id, patch }),
+  ask: (id: string, model: AgentModelId, prompt: string, image?: string) =>
+    call<Challenge>('ask', { id, model, prompt, image: image ?? null }),
+  decide: (id: string, approval: string, approve: boolean) =>
+    call<Challenge>('decide', { id, approval, approve }),
+  stop: () => call<void>('stop'),
+  investigate: (id: string, role?: string) =>
+    call<{ challenge: Challenge; refused: string[] }>('investigate', { id, role: role ?? null }),
+  autonomous: (id: string) =>
+    call<{ challenge: Challenge; reason: string; ran: number }>('autonomous', { id }),
+  approveReadOnly: (id: string) => call<Challenge>('approve_read_only', { id }),
+  decideStep: (id: string, approval: string, approve: boolean, isolated: boolean) =>
+    call<Challenge>('decide', { id, approval, approve, isolated }),
+  record: (command: string, args: Record<string, unknown>) => call<Challenge>(command, args),
+  routing: () => call<Routing>('routing'),
+  setRoute: (role: string, model: string) => call<Routing>('set_route', { role, model }),
+  setOffline: (offline: boolean) => call<Routing>('set_offline', { offline }),
+  writeup: (id: string, model: boolean) =>
+    call<{ markdown: string; file: string }>('writeup', { id, model }),
+  backup: () => call<string>('backup'),
+  webSend: (id: string, request: HttpRequest) =>
+    call<{ challenge: Challenge; page: { statusText: string; headers: string; rawSnippet: string } }>(
+      'web_send', { id, ...request }),
+  webImport: (raw: string, https: boolean) =>
+    invoke<{ method: string; url: string; headers: string; body: string }>('call', {
+      command: 'web_import', args: { raw, https } }),
+  webCurl: (request: HttpRequest) =>
+    invoke<string>('call', { command: 'web_curl', args: { ...request } }),
+  // Terminal traffic is passed through untouched.
+  term: <T>(command: string, args: Record<string, unknown>) => invoke<T>('call', { command, args }),
+  onAgent: (handler: (e: { id: string; role: string; model: string; state: string; note: string }) => void) =>
+    listen<{ id: string; role: string; model: string; state: string; note: string }>('agent', (e) => handler(e.payload)),
+  run: (id: string, line: string) => call<Challenge>('run', { id, line }),
+  fetchUrl: (id: string, url: string) => call<Challenge>('fetch_url', { id, url }),
+  addFile: (id: string, path: string) => call<Challenge>('add_file', { id, path }),
+  triage: (id: string) => call<Challenge>('triage', { id }),
+  addFlag: (id: string, value: string, source: string) => call<Challenge>('add_flag', { id, value, source }),
+  decode: (id: string, payload: string, method: string) =>
+    call<{ challenge: Challenge; decoded: { methodUsed: string; decoded: string } }>('decode', { id, payload, method }),
+  // Always the machine you are sitting at.
+  windows: () => invoke<WindowInfo[]>('windows'),
+  capture: (window: number) => invoke<string>('capture', { window }),
+  doctor: () => call<Doctor>('doctor'),
+  unloadModel: () => call<void>('unload_model'),
+  openBench: (program?: string, args?: string) =>
+    invoke<void>('open_bench', { program: program ?? null, args: args ?? null }),
+
+  remoteState: () => invoke<RemoteState>('remote_state'),
+  peers: () => invoke<{ name: string; address: string }[]>('peers'),
+  setSharing: (on: boolean) => invoke<RemoteState>('set_sharing', { on }),
+  setRemoteTerminal: (on: boolean) => invoke<RemoteState>('set_remote_terminal', { on }),
+  addHost: (name: string, address: string, code: string) =>
+    invoke<RemoteState>('add_host', { name, address, code }),
+  useHost: (address: string | null) => invoke<RemoteState>('use_host', { address }),
+  forgetHost: (address: string) => invoke<RemoteState>('forget_host', { address }),
+
+  pickFile: async () => {
+    const path = await open({ multiple: false, directory: false });
+    return typeof path === 'string' ? path : null;
+  },
+  /** Pieces of the model's reply while it is being written. */
+  onReply: (handler: (id: string, text: string) => void) =>
+    listen<{ id: string; text: string }>('reply', (e) => handler(e.payload.id, e.payload.text)),
+  /** Output of a tool while it runs. */
+  onOutput: (handler: (id: string, text: string) => void) =>
+    listen<{ id: string; text: string }>('output', (e) => handler(e.payload.id, e.payload.text)),
+  /** A challenge changed while a tool was running. */
+  onChallenge: (handler: (challenge: Challenge) => void) =>
+    listen<Challenge>('challenge', (e) => handler(readable(e.payload))),
+  onFileDrag: (hover: (over: boolean) => void, drop: (path: string) => void) =>
+    getCurrentWebview().onDragDropEvent((e) => {
+      if (e.payload.type === 'enter') hover(true);
+      if (e.payload.type === 'leave') hover(false);
+      if (e.payload.type === 'drop') {
+        hover(false);
+        if (e.payload.paths[0]) drop(e.payload.paths[0]);
+      }
+    }),
+};

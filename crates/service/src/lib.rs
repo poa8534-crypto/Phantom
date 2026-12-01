@@ -1,0 +1,463 @@
+//! Every action of the app, by name. The window calls it directly; a laptop
+//! calls the same actions on another machine through `remote`.
+
+mod agents;
+pub mod remote;
+mod terminals;
+
+use base64::Engine;
+use deck_bridge as bridge;
+use deck_core::deck::{Deck, Paths, ask as ask_model};
+use deck_core::llm::{Provider, Server};
+use deck_core::{Result, kits};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Largest file a connected machine may send.
+pub const MAX_UPLOAD: usize = 64 * 1024 * 1024;
+
+/// Receives progress: an event name and its data.
+pub type Emit<'a> = dyn Fn(&str, Value) + 'a;
+
+pub struct Service {
+    deck: Mutex<Deck>,
+    /// The loaded local model, kept between questions.
+    model: Mutex<Option<(Provider, Server)>>,
+    /// One question or tool at a time, whoever asked.
+    busy: Mutex<()>,
+    /// Stops the running tool or model reply.
+    stop: Arc<AtomicBool>,
+    terminals: Mutex<Vec<terminals::Session>>,
+    next_terminal: AtomicU64,
+    /// Whether connected machines may open terminals here.
+    pub remote_terminal: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args[key].as_str().ok_or_else(|| format!("missing `{key}`").into())
+}
+
+/// A file name that cannot leave the folder it is put in.
+fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' })
+        .take(100)
+        .collect();
+    let clean = clean.trim_start_matches(['.', '-']);
+    if clean.is_empty() { "file".into() } else { clean.into() }
+}
+
+fn http_request(args: &Value) -> Result<bridge::web::HttpRequest> {
+    Ok(bridge::web::HttpRequest {
+        method: text(args, "method")?.to_string(),
+        url: text(args, "url")?.trim().to_string(),
+        headers: args["headers"].as_str().unwrap_or("").to_string(),
+        body: args["body"].as_str().unwrap_or("").to_string(),
+        follow: args["follow"] == true,
+        insecure: args["insecure"] == true,
+    })
+}
+
+impl Service {
+    pub fn open(paths: Paths) -> Result<Self> {
+        Ok(Self {
+            deck: Mutex::new(Deck::open(paths)?),
+            model: Mutex::new(None),
+            busy: Mutex::new(()),
+            stop: Arc::default(),
+            terminals: Mutex::default(),
+            next_terminal: AtomicU64::new(0),
+            remote_terminal: AtomicBool::new(false),
+        })
+    }
+
+    pub fn data_folder(&self) -> PathBuf {
+        lock(&self.deck).paths.data.clone()
+    }
+
+    fn view(&self, id: &str) -> Result<Value> {
+        bridge::view_of(&lock(&self.deck), id)
+    }
+
+    fn claim(&self) -> Result<MutexGuard<'_, ()>> {
+        match self.busy.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                Err("wait for the current task to finish".into())
+            }
+        }
+    }
+
+    /// Load a local model unless it is already loaded.
+    fn load(&self, provider: Provider) -> Result<()> {
+        if let Some(local) = Paths::system()?.local_model(provider) {
+            let mut loaded = lock(&self.model);
+            if loaded.as_ref().is_none_or(|(p, _)| *p != provider) {
+                // Free the other model first: two do not fit in video memory.
+                *loaded = None;
+                *loaded = Some((provider, local.start()?));
+            }
+        }
+        Ok(())
+    }
+
+    /// Run one tool to the end, passing its output on as it arrives.
+    /// Returns the run's number and a one-line summary.
+    fn run_tool(
+        &self,
+        id: &str,
+        program: &str,
+        args: &[String],
+        isolated: bool,
+        emit: &Emit,
+    ) -> Result<(i64, String)> {
+        let mut unsent = String::new();
+        let mut sent = Instant::now();
+        let mut job = {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            deck.execute_with(&c, program, args, false, isolated, || {})?
+        };
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                job.stop();
+            }
+            let (new, done) = job.poll(&lock(&self.deck), 64)?;
+            unsent += &new;
+            if !unsent.is_empty() && (done.is_some() || sent.elapsed() > Duration::from_millis(200)) {
+                // Only the newest part: the whole output is saved with the run.
+                let mut from = unsent.len().saturating_sub(8_000);
+                while !unsent.is_char_boundary(from) {
+                    from += 1;
+                }
+                emit("output", json!({"id": id, "text": &unsent[from..]}));
+                unsent.clear();
+                sent = Instant::now();
+            }
+            if let Some(done) = done {
+                let code = done.exit_code.map_or("none (stopped)".into(), |c| c.to_string());
+                let found = if job.found.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Possible flags: {}", job.found.join(", "))
+                };
+                return Ok((done.run, format!("Run {} finished with exit code {code}.{found}", done.run)));
+            }
+            if new.is_empty() {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+    }
+
+    fn ask(&self, args: &Value, emit: &Emit) -> Result<Value> {
+        let _turn = self.claim()?;
+        let id = text(args, "id")?;
+        let prompt = text(args, "prompt")?;
+        let provider = Provider::parse(text(args, "model")?).ok_or("unknown model")?;
+        let image = args["image"]
+            .as_str()
+            .map(|b| base64::engine::general_purpose::STANDARD.decode(b))
+            .transpose()?;
+        self.stop.store(false, Ordering::SeqCst);
+        let tools = bridge::tool_list();
+        let paths = Paths::system()?;
+        let mut request = {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            if provider == Provider::Claude && bridge::investigate::must_stay_local(&deck, &c)? {
+                return Err("this work must stay on your computer: choose Qwen or Inkling".into());
+            }
+            deck.store.audit(c.id, "you", "asked", &format!("{}: {}", provider.name(), deck_core::memory::shorten(prompt, 200)))?;
+            bridge::request(&deck, id, provider, prompt, image, &tools)?
+        };
+        request.cancel = self.stop.clone();
+        self.load(provider)?;
+        let reply = ask_model(&paths, provider, &request, &mut |piece| {
+            emit("reply", json!({"id": id, "text": piece}));
+        })?;
+        bridge::record_reply(&lock(&self.deck), id, provider, prompt, &reply)?;
+        self.view(id)
+    }
+
+    /// A command the student typed. No shell, so no pipes or redirects.
+    fn run_typed(&self, id: &str, line: &str, emit: &Emit) -> Result<Value> {
+        let _turn = self.claim()?;
+        self.stop.store(false, Ordering::SeqCst);
+        let mut words = shell_words::split(line)?;
+        if words.is_empty() {
+            return Err("type a command".into());
+        }
+        let program = words.remove(0);
+        if matches!(program.as_str(), "sudo" | "su" | "pkexec" | "doas") {
+            return Err("commands that need root belong in a terminal".into());
+        }
+        {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            deck.store.audit(c.id, "you", "typed", line)?;
+        }
+        self.run_tool(id, &program, &words, false, emit)?;
+        self.view(id)
+    }
+
+    /// Read-only checks on the newest files, then one GET of the target.
+    fn triage(&self, id: &str, emit: &Emit) -> Result<Value> {
+        let _turn = self.claim()?;
+        self.stop.store(false, Ordering::Relaxed);
+        let (target, files) = {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            let files: Vec<String> = deck
+                .store
+                .evidence(c.id, "artifact")?
+                .into_iter()
+                .take(3)
+                .filter_map(|(_, data, _)| {
+                    serde_json::from_str::<Value>(&data).ok()?["path"].as_str().map(str::to_string)
+                })
+                .collect();
+            (c.target, files)
+        };
+        let web = target.starts_with("http://") || target.starts_with("https://");
+        if files.is_empty() && !web {
+            return Err("add a file or set an http(s) target first".into());
+        }
+        for file in files {
+            for program in ["file", "strings", "exiftool", "binwalk"] {
+                if self.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if kits::which(program).is_some() {
+                    self.run_tool(id, program, std::slice::from_ref(&file), false, emit)?;
+                    emit("challenge", self.view(id)?);
+                }
+            }
+        }
+        if web && !self.stop.load(Ordering::Relaxed) {
+            self.fetch(id, &target)?;
+        }
+        self.view(id)
+    }
+
+    fn fetch(&self, id: &str, url: &str) -> Result<()> {
+        {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            deck_core::scope::check(&c, &[url], &deck_core::deck::today())?;
+        }
+        // The network request happens without holding the database.
+        let (page, log) = bridge::web::fetch(url.trim())?;
+        bridge::record_fetch(&lock(&self.deck), id, &page, &log)
+    }
+
+    fn upload(&self, id: &str, name: &str, data: &str) -> Result<Value> {
+        if data.len() > MAX_UPLOAD / 3 * 4 + 4 {
+            return Err("the file is larger than 64 MB".into());
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
+        let challenge: i64 = id.parse()?;
+        let folder = {
+            let deck = lock(&self.deck);
+            deck.store.challenge_by_id(challenge)?;
+            deck.paths.data.join(format!("uploads/{challenge}"))
+        };
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(safe_name(name));
+        std::fs::write(&path, bytes)?;
+        self.add_path(id, &path)
+    }
+
+    fn add_path(&self, id: &str, path: &Path) -> Result<Value> {
+        // Reading and measuring the file happens without holding the database.
+        let facts = bridge::artifact::analyse(path)?;
+        bridge::add_artifact(&lock(&self.deck), id, &facts)?;
+        self.view(id)
+    }
+
+    fn status(&self) -> Result<Value> {
+        let paths = Paths::system()?;
+        let loaded = self.model.try_lock().ok().and_then(|m| m.as_ref().map(|(p, _)| *p));
+        let models: Vec<Value> = Provider::ALL
+            .into_iter()
+            .map(|p| {
+                let ready = match paths.local_model(p) {
+                    None => kits::which("claude").is_some(),
+                    Some(m) => m.server.is_file() && m.key_file.is_file(),
+                };
+                json!({"name": p.name(), "ready": ready, "loaded": loaded == Some(p)})
+            })
+            .collect();
+        let kits: Vec<Value> = kits::KITS
+            .iter()
+            .map(|k| {
+                let missing: Vec<&str> =
+                    k.tools.iter().filter(|n| !kits::installed(n)).map(|n| n.name).collect();
+                json!({"category": k.category, "ready": k.tools.len() - missing.len(),
+                       "total": k.tools.len(), "missing": missing})
+            })
+            .collect();
+        Ok(json!({"models": models, "kits": kits}))
+    }
+
+    /// Send a request the student wrote, if its address is in scope.
+    fn web_send(&self, args: &Value) -> Result<Value> {
+        let id = text(args, "id")?;
+        let request = http_request(args)?;
+        {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            deck_core::scope::check(&c, &[&request.url], &deck_core::deck::today())?;
+        }
+        let (page, log) = request.send()?;
+        bridge::record_fetch(&lock(&self.deck), id, &page, &log)?;
+        Ok(json!({"challenge": self.view(id)?, "page": page, "log": log}))
+    }
+
+    /// Small changes to the record that you make yourself.
+    fn record(&self, command: &str, args: &Value) -> Result<Value> {
+        let id = text(args, "id")?;
+        {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            let store = &deck.store;
+            match command {
+                "add_hypothesis" => {
+                    store.add_hypothesis(c.id, text(args, "text")?)?;
+                }
+                // Your own judgement overrules the agents.
+                "set_hypothesis" => store.set_hypothesis(
+                    c.id,
+                    args["hypothesis"].as_i64().ok_or("missing `hypothesis`")?,
+                    text(args, "status")?,
+                    "set by you",
+                    "you",
+                )?,
+                "add_finding" => store.add_finding(c.id, text(args, "text")?, "you", "")?,
+                "resolve_question" => store.resolve_question(c.id, args["question"].as_i64().ok_or("missing `question`")?)?,
+                "flag_state" => store.set_flag_state(c.id, text(args, "value")?, text(args, "state")?)?,
+                _ => return Err("that action is not available".into()),
+            }
+            let mut detail = args.clone();
+            if let Some(o) = detail.as_object_mut() {
+                o.remove("id");
+            }
+            store.audit(c.id, "you", command, &detail.to_string())?;
+        }
+        self.view(id)
+    }
+
+    /// Carry out one action. `local_paths` allows reading a file named by path,
+    /// which only the machine itself may do.
+    pub fn call(&self, command: &str, args: &Value, local_paths: bool, emit: &Emit) -> Result<Value> {
+        match command {
+            "workspace" => bridge::workspace(&lock(&self.deck)),
+            "create_challenge" => {
+                let deck = lock(&self.deck);
+                let id = bridge::create(
+                    &deck,
+                    text(args, "name")?,
+                    text(args, "category")?,
+                    text(args, "target")?,
+                    text(args, "statement")?,
+                )?;
+                Ok(json!({"id": id, "state": bridge::workspace(&deck)?}))
+            }
+            "update_challenge" => {
+                let id = text(args, "id")?;
+                bridge::update(&lock(&self.deck), id, &args["patch"])?;
+                self.view(id)
+            }
+            "ask" => self.ask(args, emit),
+            "decide" => self.decide(args, emit),
+            "investigate" => self.investigate(args, emit),
+            "approve_read_only" => self.approve_read_only(args, emit),
+            "autonomous" => self.autonomous(args, emit),
+            "writeup" => self.writeup(args),
+            "web_send" => self.web_send(args),
+            "web_import" => {
+                let r = bridge::web::HttpRequest::from_raw(text(args, "raw")?, args["https"] == true)?;
+                Ok(json!({"method": r.method, "url": r.url, "headers": r.headers, "body": r.body}))
+            }
+            "web_curl" => Ok(json!(http_request(args)?.as_curl())),
+            "add_hypothesis" | "set_hypothesis" | "add_finding" | "resolve_question" | "flag_state" => {
+                self.record(command, args)
+            }
+            "routing" => bridge::investigate::routing(&lock(&self.deck)),
+            "set_route" => {
+                let deck = lock(&self.deck);
+                bridge::investigate::set_route(&deck, text(args, "role")?, text(args, "model")?)?;
+                bridge::investigate::routing(&deck)
+            }
+            "set_offline" => {
+                let deck = lock(&self.deck);
+                deck.store.set_setting("offline", if args["offline"] == true { "1" } else { "0" })?;
+                bridge::investigate::routing(&deck)
+            }
+            "audit" => {
+                let deck = lock(&self.deck);
+                let c = bridge::challenge(&deck, text(args, "id")?)?;
+                Ok(deck.store.audit_log(c.id)?.into_iter()
+                    .map(|(at, actor, action, detail)| json!({"timestamp": at.to_string(), "actor": actor, "action": action, "detail": detail}))
+                    .collect())
+            }
+            "backup" => {
+                let deck = lock(&self.deck);
+                let folder = deck.paths.data.join("backups");
+                std::fs::create_dir_all(&folder)?;
+                let file = folder.join(format!("deck-{}.sqlite", deck_core::store::now()));
+                deck.store.backup(file.to_str().ok_or("the path is not valid text")?)?;
+                Ok(json!(file.to_string_lossy()))
+            }
+            "term_open" | "term_list" | "term_read" | "term_write" | "term_resize" | "term_close" => {
+                self.terminal_call(command, args, local_paths)
+            }
+            "run" => self.run_typed(text(args, "id")?, text(args, "line")?, emit),
+            "stop" => {
+                self.stop.store(true, Ordering::Relaxed);
+                Ok(Value::Null)
+            }
+            "fetch_url" => {
+                let id = text(args, "id")?;
+                self.fetch(id, text(args, "url")?)?;
+                self.view(id)
+            }
+            "add_file" if local_paths => {
+                self.add_path(text(args, "id")?, Path::new(text(args, "path")?))
+            }
+            "upload_file" => self.upload(text(args, "id")?, text(args, "name")?, text(args, "data")?),
+            "triage" => self.triage(text(args, "id")?, emit),
+            "add_flag" => {
+                let id = text(args, "id")?;
+                bridge::add_flag(&lock(&self.deck), id, text(args, "value")?, text(args, "source")?)?;
+                self.view(id)
+            }
+            "decode" => {
+                let id = text(args, "id")?;
+                let decoded = bridge::decode_for(
+                    &lock(&self.deck),
+                    id,
+                    text(args, "payload")?,
+                    text(args, "method")?,
+                )?;
+                Ok(json!({"challenge": self.view(id)?, "decoded": decoded}))
+            }
+            "doctor" => self.status(),
+            "unload_model" => {
+                let _turn = self.claim()?;
+                *lock(&self.model) = None;
+                Ok(Value::Null)
+            }
+            _ => Err("that action is not available".into()),
+        }
+    }
+}

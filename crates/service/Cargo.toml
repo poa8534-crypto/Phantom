@@ -1,0 +1,13 @@
+[package]
+name = "deck-service"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.22"
+deck-bridge = { path = "../bridge" }
+deck-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shell-words = "1"
+ureq = { version = "2", default-features = false }

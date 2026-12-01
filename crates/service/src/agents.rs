@@ -1,0 +1,252 @@
+//! Running the agents and carrying out approved experiments.
+
+use crate::{Emit, Service, lock, text};
+use deck_bridge::investigate::{self, Applied, Role};
+use deck_core::Result;
+use deck_core::deck::ask as ask_model;
+use deck_core::llm::Provider;
+use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+const AUTO_STEPS: usize = 8;
+const AUTO_TIME: Duration = Duration::from_secs(20 * 60);
+
+impl Service {
+    /// One agent: ask its model, check the reply and apply it.
+    fn agent(&self, id: &str, role: Role, emit: &Emit) -> Result<Applied> {
+        let (challenge, provider) = {
+            let deck = lock(&self.deck);
+            let c = deck_bridge::challenge(&deck, id)?;
+            let provider = investigate::model_for(&deck, &c, role)?;
+            (c, provider)
+        };
+        let note = |state: &str, note: String| {
+            emit("agent", json!({"id": id, "role": role.name(), "model": provider.name(), "state": state, "note": note}));
+        };
+        note("thinking", String::new());
+        self.load(provider)?;
+        let mut request = investigate::request(&lock(&self.deck), &challenge, role, provider)?;
+        request.cancel = self.stop.clone();
+        let paths = deck_core::deck::Paths::system()?;
+        let mut problem = None;
+        // A reply that cannot be read gets one more try.
+        for _ in 0..2 {
+            let reply = ask_model(&paths, provider, &request, &mut |_| {})?;
+            let applied = investigate::apply(&lock(&self.deck), &challenge, role, &reply);
+            match applied {
+                Ok(done) => {
+                    note("done", format!("{} recorded, {} refused", done.accepted, done.refused.len()));
+                    return Ok(done);
+                }
+                Err(e) => {
+                    request.prompt.push_str(&format!("\nYour last reply could not be used ({e}). Reply with the JSON object only.\n"));
+                    problem = Some(e);
+                }
+            }
+        }
+        let problem = problem.expect("two attempts failed");
+        note("failed", problem.to_string());
+        Err(format!("the {} could not produce a usable answer: {problem}", role.name()).into())
+    }
+
+    fn cancelled(&self) -> Result<()> {
+        if self.stop.load(Ordering::SeqCst) {
+            Err("stopped".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// analyst, then planner, then operator.
+    fn think(&self, id: &str, emit: &Emit) -> Result<Vec<String>> {
+        {
+            let deck = lock(&self.deck);
+            let c = deck_bridge::challenge(&deck, id)?;
+            investigate::first_look(&deck, &c)?;
+        }
+        emit("challenge", self.view(id)?);
+        let mut refused = Vec::new();
+        for role in [Role::Analyst, Role::Planner, Role::Operator] {
+            self.cancelled()?;
+            // One agent failing must not lose what the others found.
+            match self.agent(id, role, emit) {
+                Ok(done) => refused.extend(done.refused),
+                Err(e) if role != Role::Operator => refused.push(e.to_string()),
+                Err(e) => return Err(e),
+            }
+            emit("challenge", self.view(id)?);
+        }
+        Ok(refused)
+    }
+
+    pub(crate) fn investigate(&self, args: &Value, emit: &Emit) -> Result<Value> {
+        let _turn = self.claim()?;
+        self.stop.store(false, Ordering::SeqCst);
+        let id = text(args, "id")?;
+        let refused = match args["role"].as_str().and_then(Role::parse) {
+            Some(role) => self.agent(id, role, emit)?.refused,
+            None => self.think(id, emit)?,
+        };
+        Ok(json!({"challenge": self.view(id)?, "refused": refused}))
+    }
+
+    /// Run one stored experiment that is already marked approved.
+    fn carry_out(&self, id: &str, number: i64, isolated: bool, emit: &Emit) -> Result<()> {
+        let proposal = {
+            let deck = lock(&self.deck);
+            let c = deck_bridge::challenge(&deck, id)?;
+            let found = deck.store.proposals(c.id)?.into_iter().find(|p| p.id == number);
+            let proposal = found.ok_or("no such step")?;
+            if !proposal.script.is_empty() {
+                // The file written is exactly the text that was shown.
+                let name = proposal.args.first().ok_or("the script has no file name")?;
+                std::fs::write(deck.work_folder(c.id)?.join(name), &proposal.script)?;
+            }
+            proposal
+        };
+        // The command comes from the database, never from the caller.
+        let result = match self.run_tool(id, &proposal.program, &proposal.args, isolated, emit) {
+            Ok((run, message)) => {
+                lock(&self.deck).store.set_proposal_run(number, run)?;
+                message
+            }
+            Err(e) => format!("Could not run: {e}"),
+        };
+        lock(&self.deck).store.set_proposal_result(number, &result)?;
+        Ok(())
+    }
+
+    fn mark(&self, id: &str, number: i64, status: &str) -> Result<()> {
+        let challenge: i64 = id.parse()?;
+        let deck = lock(&self.deck);
+        let p = deck.store.decide_proposal(challenge, number, status)?;
+        deck.store.audit(challenge, "you", status, &format!("{} {}", p.program, p.args.join(" ")))
+    }
+
+    pub(crate) fn decide(&self, args: &Value, emit: &Emit) -> Result<Value> {
+        let _turn = self.claim()?;
+        let id = text(args, "id")?;
+        let number: i64 = text(args, "approval")?.parse()?;
+        let approve = args["approve"].as_bool().ok_or("missing `approve`")?;
+        self.stop.store(false, Ordering::SeqCst);
+        self.mark(id, number, if approve { "approved" } else { "rejected" })?;
+        if approve {
+            let default = {
+                let deck = lock(&self.deck);
+                let proposals = deck.store.proposals(id.parse()?)?;
+                // Challenge programs run isolated unless you choose otherwise.
+                proposals.iter().any(|p| p.id == number && (p.program.starts_with("./") || !p.script.is_empty()))
+            };
+            self.carry_out(id, number, args["isolated"].as_bool().unwrap_or(default), emit)?;
+        } else {
+            lock(&self.deck).store.set_proposal_result(number, "Not run.")?;
+        }
+        self.view(id)
+    }
+
+    /// Guided mode: run every waiting step that only reads.
+    pub(crate) fn approve_read_only(&self, args: &Value, emit: &Emit) -> Result<Value> {
+        let _turn = self.claim()?;
+        let id = text(args, "id")?;
+        self.stop.store(false, Ordering::SeqCst);
+        let waiting: Vec<i64> = {
+            let deck = lock(&self.deck);
+            let c = deck_bridge::challenge(&deck, id)?;
+            if c.mode == "assisted" {
+                return Err("switch to guided mode to approve several steps at once".into());
+            }
+            deck.store
+                .proposals(c.id)?
+                .into_iter()
+                .filter(|p| p.status == "pending" && p.script.is_empty() && investigate::read_only(&p.program, &p.args))
+                .map(|p| p.id)
+                .collect()
+        };
+        for number in waiting {
+            self.cancelled()?;
+            self.mark(id, number, "approved")?;
+            self.carry_out(id, number, false, emit)?;
+            emit("challenge", self.view(id)?);
+        }
+        self.view(id)
+    }
+
+    /// Autonomous lab mode: agents think and act on their own, but every command
+    /// runs isolated, with no network and nothing but the challenge folder.
+    pub(crate) fn autonomous(&self, args: &Value, emit: &Emit) -> Result<Value> {
+        let _turn = self.claim()?;
+        let id = text(args, "id")?;
+        self.stop.store(false, Ordering::SeqCst);
+        {
+            let deck = lock(&self.deck);
+            let c = deck_bridge::challenge(&deck, id)?;
+            if c.mode != "autonomous" || c.kind != "ctf" {
+                return Err("set this CTF challenge to autonomous lab mode first".into());
+            }
+            deck.store.audit(c.id, "autonomous", "started", "all commands isolated, no network")?;
+        }
+        let started = Instant::now();
+        let mut ran = 0;
+        let why = 'run: loop {
+            if self.stop.load(Ordering::SeqCst) {
+                break "stopped by you";
+            }
+            if started.elapsed() > AUTO_TIME {
+                break "time limit reached";
+            }
+            self.think(id, emit)?;
+            let (waiting, found) = {
+                let deck = lock(&self.deck);
+                let c = deck_bridge::challenge(&deck, id)?;
+                let waiting: Vec<i64> =
+                    deck.store.proposals(c.id)?.into_iter().filter(|p| p.status == "pending" && p.message_id == 0).map(|p| p.id).collect();
+                (waiting, !deck.store.flags(c.id)?.is_empty())
+            };
+            if found {
+                break "a possible flag was found; check it";
+            }
+            if waiting.is_empty() {
+                break "the agents had no new step";
+            }
+            for number in waiting {
+                if ran >= AUTO_STEPS {
+                    break 'run "step limit reached";
+                }
+                if self.stop.load(Ordering::SeqCst) {
+                    break 'run "stopped by you";
+                }
+                self.mark(id, number, "approved")?;
+                self.carry_out(id, number, true, emit)?;
+                ran += 1;
+                emit("challenge", self.view(id)?);
+            }
+        };
+        lock(&self.deck).store.audit(id.parse()?, "autonomous", "ended", &format!("{why}; {ran} commands"))?;
+        Ok(json!({"challenge": self.view(id)?, "reason": why, "ran": ran}))
+    }
+
+    /// A writeup, from the record alone or written by the writer agent.
+    pub(crate) fn writeup(&self, args: &Value) -> Result<Value> {
+        let id = text(args, "id")?;
+        let challenge = deck_bridge::challenge(&lock(&self.deck), id)?;
+        let markdown = if args["model"] == true {
+            let _turn = self.claim()?;
+            self.stop.store(false, Ordering::SeqCst);
+            let provider: Provider = investigate::model_for(&lock(&self.deck), &challenge, Role::Writer)?;
+            self.load(provider)?;
+            let mut request = investigate::request(&lock(&self.deck), &challenge, Role::Writer, provider)?;
+            request.cancel = self.stop.clone();
+            let facts = investigate::plain_writeup(&lock(&self.deck), &challenge)?;
+            request.prompt = format!("{}\n\n## Full record\n{}", request.prompt, deck_core::memory::shorten(&facts, 12_000));
+            let reply = ask_model(&deck_core::deck::Paths::system()?, provider, &request, &mut |_| {})?;
+            // The checked record follows, so claims can be compared with it.
+            format!("{reply}\n\n---\n\n## Appendix: recorded facts\n\n{facts}")
+        } else {
+            investigate::plain_writeup(&lock(&self.deck), &challenge)?
+        };
+        let file = lock(&self.deck).work_folder(challenge.id)?.join("writeup.md");
+        std::fs::write(&file, &markdown)?;
+        Ok(json!({"markdown": markdown, "file": file.to_string_lossy()}))
+    }
+}
