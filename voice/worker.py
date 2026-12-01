@@ -56,7 +56,9 @@ import numpy as np
 
 DATA = Path(os.environ.get("CTFDECK_VOICE_DIR", Path.home() / ".local/share/ctfdeck/voice"))
 STT_MODEL = os.environ.get("CTFDECK_STT_MODEL", "small.en")
-VOICE = os.environ.get("CTFDECK_VOICE", "en_US-lessac-medium")
+VOICE = os.environ.get("CTFDECK_VOICE", "en_US-lessac-medium")  # the Piper voice, used as the fallback
+TTS_ENGINE = os.environ.get("CTFDECK_TTS", "kokoro")  # "kokoro" or "piper"
+KOKORO_VOICE = os.environ.get("CTFDECK_KOKORO_VOICE", "af_bella")
 
 RATE = 16_000
 FRAME = 512  # 32 ms: what the voice activity model takes
@@ -193,14 +195,60 @@ class Recogniser:
 # ------------------------------------------------------------------ text to speech
 
 
-class Speaker:
-    """Speaks sentences one after another and reports how loud it is, so the orb can follow."""
+class PiperEngine:
+    """Piper: very fast and light, a plainer voice. The fallback."""
+
+    name = "piper"
 
     def __init__(self) -> None:
         from piper import PiperVoice
 
         self.voice = PiperVoice.load(str(DATA / "piper" / f"{VOICE}.onnx"))
         self.rate = int(self.voice.config.sample_rate)
+        self.label = VOICE
+
+    def synth(self, text: str):
+        for chunk in self.voice.synthesize(text):
+            yield np.asarray(chunk.audio_float_array, dtype=np.float32)
+
+
+class KokoroEngine:
+    """Kokoro-82M: a more natural voice, still several times faster than real time on this CPU."""
+
+    name = "kokoro"
+    rate = 24_000
+
+    def __init__(self) -> None:
+        from kokoro_onnx import Kokoro
+
+        self.model = Kokoro(str(DATA / "kokoro" / "kokoro-v1.0.onnx"), str(DATA / "kokoro" / "voices-v1.0.bin"))
+        self.label = KOKORO_VOICE
+
+    def synth(self, text: str):
+        samples, rate = self.model.create(text, voice=KOKORO_VOICE, speed=1.0, lang="en-us")
+        self.rate = int(rate)
+        yield np.asarray(samples, dtype=np.float32)
+
+
+def load_engine():
+    """The configured voice, or Piper if it cannot be loaded, so a missing model never means silence."""
+    order = [TTS_ENGINE] + (["piper"] if TTS_ENGINE != "piper" else [])
+    last: Exception | None = None
+    for name in order:
+        try:
+            return KokoroEngine() if name == "kokoro" else PiperEngine()
+        except Exception as e:  # noqa: BLE001
+            last = e
+            emit(event="error", message=f"voice '{name}' could not be loaded ({e}); trying the next one")
+    raise RuntimeError(f"no voice could be loaded: {last}")
+
+
+class Speaker:
+    """Speaks sentences one after another and reports how loud it is, so the orb can follow."""
+
+    def __init__(self) -> None:
+        self.engine = load_engine()
+        self.rate = int(self.engine.rate)
         self.queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
         self.cancel = threading.Event()
         self.active = False  # a sentence is being played now
@@ -267,8 +315,8 @@ class Speaker:
         started = time.monotonic()
         played = 0
         try:
-            for chunk in self.voice.synthesize(text):
-                pcm = chunk.audio_int16_array
+            for chunk in self.engine.synth(text):
+                pcm = (np.clip(chunk, -1.0, 1.0) * 32767).astype(np.int16)
                 for i in range(0, len(pcm), step):
                     if self.cancel.is_set():
                         return False
@@ -576,14 +624,14 @@ def serve() -> None:
     # The first run of each model is slow. Pay for it now, before "ready", not during the first question.
     try:
         rec.transcribe(np.zeros(RATE, dtype=np.float32))
-        for _ in speaker.voice.synthesize("Ready."):
+        for _ in speaker.engine.synth("Ready."):
             pass
     except Exception as e:  # noqa: BLE001
         emit(event="error", message=f"warm-up failed: {e}")
     atexit.register(restore_headsets)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(0))
-    emit(event="ready", stt=STT_MODEL, voice=VOICE)
+    emit(event="ready", stt=STT_MODEL, voice=f"{speaker.engine.name}:{speaker.engine.label}")
 
     for line in sys.stdin:
         line = line.strip()
@@ -631,9 +679,9 @@ def selftest() -> int:
 
     phrase = "Run binwalk on the image and look for a hidden zip archive."
     t = time.monotonic()
-    chunks = list(speaker.voice.synthesize(phrase))
-    pcm = np.concatenate([c.audio_float_array for c in chunks]).astype(np.float32)
-    check("text to speech", pcm.size > speaker.rate, f"({pcm.size / speaker.rate:.1f}s of audio in {time.monotonic() - t:.1f}s)")
+    chunks = list(speaker.engine.synth(phrase))
+    pcm = np.concatenate(chunks).astype(np.float32)
+    check("text to speech", pcm.size > speaker.rate, f"({speaker.engine.name} {speaker.engine.label}: {pcm.size / speaker.rate:.1f}s of audio in {time.monotonic() - t:.1f}s)")
 
     audio = np.interp(np.linspace(0, len(pcm), int(len(pcm) * RATE / speaker.rate), endpoint=False), np.arange(len(pcm)), pcm).astype(np.float32)
     silence = np.zeros(RATE, dtype=np.float32)
@@ -655,6 +703,20 @@ def selftest() -> int:
     low = text.lower()
     check("speech to text", all(w in low for w in ("binwalk", "zip")), f"-> {text!r} ({took:.1f}s)")
     check("silence is not invented into words", rec.transcribe(np.zeros(RATE * 2, dtype=np.float32)) == "")
+    # A broken Kokoro must fall back to Piper, never to silence.
+    real = KokoroEngine.__init__
+    KokoroEngine.__init__ = lambda self: (_ for _ in ()).throw(RuntimeError("model missing"))  # type: ignore[method-assign]
+    try:
+        sink_out = sys.stdout
+        import io
+
+        sys.stdout = io.StringIO()  # the fallback reports itself as an event; keep the test output clean
+        fallback = load_engine() if TTS_ENGINE == "kokoro" else None
+        sys.stdout = sink_out
+        check("falls back to Piper when Kokoro cannot load", fallback is None or fallback.name == "piper", f"({fallback.name if fallback else 'n/a'})")
+    finally:
+        KokoroEngine.__init__ = real  # type: ignore[method-assign]
+
     # A pause inside a sentence must not throw away what was said before it.
     u = Utterance()
     frame = lambda v: np.full(FRAME, v, dtype=np.float32)  # noqa: E731
