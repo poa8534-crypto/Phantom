@@ -62,6 +62,8 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
                     "args": {"program": p.program, "line": shell_words::join(&p.args)},
                     "resultSummary": p.result,
                     "createdAt": p.created_at.to_string(),
+                    // So the screen can show a calmer look for a command that only reads.
+                    "readOnly": p.warning.is_empty() && investigate::read_only(&p.program, &p.args),
                 })
             });
             json!({
@@ -431,6 +433,15 @@ pub fn request(
     Ok(request)
 }
 
+/// True once there is a file, a fetched page, a run, or a target to act on:
+/// before that, no command can be a real step, only a demonstration.
+fn has_evidence(deck: &Deck, c: &Challenge) -> Result<bool> {
+    Ok(!c.target.trim().is_empty()
+        || !deck.store.evidence(c.id, "artifact")?.is_empty()
+        || !deck.store.evidence(c.id, "http")?.is_empty()
+        || !deck.store.runs(c.id, 1)?.is_empty())
+}
+
 /// Save the exchange, and the command the model suggested, if it is acceptable.
 pub fn record_reply(
     deck: &Deck,
@@ -441,7 +452,10 @@ pub fn record_reply(
 ) -> Result<()> {
     let c = challenge(deck, id)?;
     let mut reply = deck_core::runner::clean(reply);
-    let proposal = assistant::proposal(&reply);
+    let mut proposal = assistant::proposal(&reply);
+    if proposal.as_ref().is_some_and(|p| p.is_ok()) && !has_evidence(deck, &c)? {
+        proposal = Some(Err("there is nothing yet to run a command against; add a file or a target first".into()));
+    }
     if let Some(Err(why)) = &proposal {
         reply += &format!("\n\n(The suggested command is not offered: {why}.)");
     }
@@ -479,6 +493,34 @@ mod tests {
         let chal: i64 = id.parse().unwrap();
         deck.store.decide_proposal(chal, proposal, "approved").unwrap();
         assert!(deck.store.decide_proposal(chal, proposal, "approved").is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn no_command_is_offered_with_nothing_to_act_on() {
+        let root = std::env::temp_dir().join(format!("deck-bridge-noevid-{}", std::process::id()));
+        let deck = Deck::open(Paths { data: root.join("d"), home: root.clone(), project: root.clone() }).unwrap();
+        let id = create(&deck, "Empty", "misc", "", "nothing here yet").unwrap();
+
+        // Nothing to act on yet: the command is refused, even though it parses fine.
+        record_reply(&deck, &id, Provider::Claude, "hi", "Try:
+```run
+file x
+```").unwrap();
+        let v = view_of(&deck, &id).unwrap();
+        assert!(v["messages"][1]["approval"].is_null());
+        assert!(v["messages"][1]["text"].as_str().unwrap().contains("nothing yet to run a command against"));
+
+        // A target makes it a real step; a read-only command is marked as such.
+        update(&deck, &id, &json!({"targetUrl": "http://t"})).unwrap();
+        record_reply(&deck, &id, Provider::Claude, "hi", "Try:
+```run
+file x
+```").unwrap();
+        let v = view_of(&deck, &id).unwrap();
+        let approval = &v["messages"][3]["approval"];
+        assert_eq!(approval["status"], "pending");
+        assert_eq!(approval["readOnly"], true);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
