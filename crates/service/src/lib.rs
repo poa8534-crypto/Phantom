@@ -201,6 +201,9 @@ impl Service {
         let mut request = if web {
             let deck = lock(&self.deck);
             let c = bridge::challenge(&deck, id)?;
+            if bridge::investigate::must_stay_local(&deck, &c)? {
+                return Err("web search is off: this work must stay on your computer (Offline mode or an engagement)".into());
+            }
             deck.store.audit(c.id, "you", "searched the web", &deck_core::memory::shorten(prompt, 200))?;
             // Only the question leaves this computer: no challenge files, notes or target.
             Request {
@@ -235,7 +238,7 @@ impl Service {
             // Cut off on purpose (somebody spoke over it): not a failure. Keep what was said, marked as such, so the
             // next question can build on it, and offer no command from half a command block.
             Err(_) if cancelled.load(Ordering::SeqCst) && !self.stop.load(Ordering::SeqCst) => {
-                bridge::record_interrupted(&lock(&self.deck), id, provider, prompt, &written)?;
+                bridge::record_interrupted(&lock(&self.deck), id, provider, prompt, &written, web)?;
                 return self.view(id);
             }
             Err(e) => {
@@ -245,7 +248,11 @@ impl Service {
                 return Err(e);
             }
         };
-        bridge::record_reply(&lock(&self.deck), id, provider, prompt, &reply)?;
+        if web {
+            bridge::record_web_reply(&lock(&self.deck), id, prompt, &reply)?;
+        } else {
+            bridge::record_reply(&lock(&self.deck), id, provider, prompt, &reply)?;
+        }
         self.view(id)
     }
 
@@ -577,6 +584,28 @@ mod tests {
         *lock(&service.reply_cancel) = Some(flag2.clone());
         service.call("stop", &json!({}), true, &quiet).unwrap();
         assert!(flag2.load(Ordering::SeqCst) && service.stop.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn web_search_is_refused_offline_and_for_engagements() {
+        let root = std::env::temp_dir().join(format!("deck-web-offline-{}", std::process::id()));
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        let made = service
+            .call("create_challenge", &json!({"name": "c", "category": "misc", "target": "", "statement": "s"}), true, &quiet)
+            .unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+        service.call("set_offline", &json!({"offline": true}), true, &quiet).unwrap();
+        let ask = json!({"id": id, "model": "claude", "prompt": "latest rust version", "web": true});
+        let error = service.call("ask", &ask, true, &quiet).unwrap_err().to_string();
+        assert!(error.contains("must stay on your computer"), "{error}");
+        let view = service.view(&id).unwrap();
+        assert!(!view["timeline"].to_string().contains("searched the web"), "a refused search was audited as sent");
+        // A local model never searches.
+        let local = json!({"id": id, "model": "qwen", "prompt": "latest rust version", "web": true});
+        assert!(service.call("ask", &local, true, &quiet).unwrap_err().to_string().contains("needs Claude"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
