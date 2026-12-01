@@ -195,21 +195,61 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     setWorkspace((prev) => (prev ? { ...prev, activeChallengeId: id } : prev));
   };
 
-  /** On the home screen the chooser only changes which challenge the question goes to. */
+  /**
+   * The home screen is a blank start, never a silent continuation: typing
+   * there always begins a new challenge, unless you explicitly pick an
+   * existing one from its chooser first. `null` means "a new one, once I
+   * send something"; the chooser is the only way to set it otherwise.
+   */
+  const [homeTargetId, setHomeTargetId] = useState<string | null>(null);
+
+  /** On the home screen, explicitly continuing an existing challenge. */
   const handlePickOnHome = (id: string) => {
     setLive('');
     setPendingPrompt('');
+    setHomeTargetId(id);
     setWorkspace((prev) => (prev ? { ...prev, activeChallengeId: id } : prev));
+  };
+
+  /** Back to "a new challenge, once I send something", from the home chooser. */
+  const handleResetHome = () => setHomeTargetId(null);
+
+  /** A short, readable title for a challenge quick-started from a question. */
+  const titleFromPrompt = (prompt: string) => {
+    const words = prompt.trim().split(/\s+/).slice(0, 8).join(' ');
+    const title = words.length > 60 ? `${words.slice(0, 57)}...` : words;
+    return title || `New challenge ${new Date().toLocaleTimeString()}`;
   };
 
   /** Returns false if it failed, so the question can be put back. */
   const handleSendCommand = async (prompt: string, imageBase64?: string) => {
-    if (!activeChallenge || isBusy || running) return false;
+    if (isBusy || running) return false;
+    let targetId = home && !homeTargetId ? null : (activeChallenge?.id ?? null);
+    if (home && !homeTargetId) {
+      // A real new challenge, not whatever happened to be open last: give it
+      // a name from the question, and fall back only on a name collision.
+      const title = titleFromPrompt(prompt);
+      try {
+        for (let n = 1; !targetId; n++) {
+          try {
+            const { state, id } = await api.create(n === 1 ? title : `${title} (${n})`, 'misc', '', prompt);
+            setWorkspace({ ...state, activeChallengeId: id });
+            targetId = id;
+          } catch (e) {
+            if (!String(e).includes('already exists') || n > 20) throw e;
+          }
+        }
+      } catch (e) {
+        showToast(String(e));
+        return false;
+      }
+    }
+    if (!targetId) return false;
     setHome(false);
     setIsBusy(true);
     setPendingPrompt(prompt);
     try {
-      return await apply(api.ask(activeChallenge.id, modelId, prompt, imageBase64));
+      return await apply(api.ask(targetId, modelId, prompt, imageBase64));
     } finally {
       // Whatever happens, the pane must not stay stuck on "Working".
       setPendingPrompt('');
@@ -477,8 +517,10 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         pendingPrompt={pendingPrompt}
         live={live}
         home={home}
+        homeIsNew={home && !homeTargetId}
         challenges={workspace.challenges}
         onSelectChallenge={handlePickOnHome}
+        onResetHome={handleResetHome}
         onNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
         voiceOn={voiceOn}
         onToggleVoice={toggleVoice}
