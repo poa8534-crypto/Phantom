@@ -199,6 +199,7 @@ class Speaker:
         self.active = False  # a sentence is being played now
         self.ended_at = 0.0
         self.player: subprocess.Popen | None = None
+        self.target: str | None = None  # a specific output, such as the headset; None means the default
         self.lock = threading.Lock()
         threading.Thread(target=self._run, name="speaker", daemon=True).start()
 
@@ -243,7 +244,7 @@ class Speaker:
         """Play one text. Returns False if it was cut off."""
         with self.lock:
             self.player = subprocess.Popen(
-                ["pw-play", "--raw", "--rate", str(self.rate), "--channels", "1", "--format", "s16", "--latency", "60ms", "-"],
+                ["pw-play", "--raw", *(["--target", self.target] if self.target else []), "--rate", str(self.rate), "--channels", "1", "--format", "s16", "--latency", "60ms", "-"],
                 stdin=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
@@ -309,6 +310,58 @@ def pick_source() -> tuple[str, str] | None:
     return (found[0][1], found[0][2]) if found else None
 
 
+def _dump() -> list:
+    try:
+        return json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def bt_address(name: str) -> str | None:
+    """The Bluetooth address inside a node name such as bluez_input.B0:38:E2:68:87:2A."""
+    m = re.search(r"(?:[0-9A-Fa-f]{2}[:_]){5}[0-9A-Fa-f]{2}", name)
+    return m.group(0).replace("_", ":").upper() if m else None
+
+
+def bt_device(address: str) -> tuple[int, str, dict[str, int]] | None:
+    """(device id, active profile, {profile name: index}) of a Bluetooth headset."""
+    for n in _dump():
+        info = n.get("info") or {}
+        props = info.get("props") or {}
+        if str(n.get("type", "")).endswith("Device") and str(props.get("api.bluez5.address", "")).upper() == address:
+            params = info.get("params") or {}
+            profiles = {x["name"]: x["index"] for x in params.get("EnumProfile", []) if isinstance(x, dict) and x.get("available") != "no"}
+            active = next((x.get("name") for x in params.get("Profile", []) if isinstance(x, dict)), "")
+            return int(n["id"]), str(active), profiles
+    return None
+
+
+def bt_set_profile(address: str, wanted: tuple[str, ...]) -> str | None:
+    """Switch a headset to the first available profile in `wanted`. Returns the one now active."""
+    dev = bt_device(address)
+    if not dev:
+        return None
+    dev_id, active, profiles = dev
+    for name in wanted:
+        if name in profiles:
+            if active != name:
+                subprocess.run(["wpctl", "set-profile", str(dev_id), str(profiles[name])], capture_output=True, timeout=5)
+            return name
+    return None
+
+
+def pick_sink(address: str | None) -> str | None:
+    """The speaker that goes with the microphone: the same headset, if that is what is listening."""
+    if not address:
+        return None
+    for n in _dump():
+        props = (n.get("info") or {}).get("props") or {}
+        name = str(props.get("node.name", ""))
+        if props.get("media.class") == "Audio/Sink" and bt_address(name) == address:
+            return name
+    return None
+
+
 class Listener:
     """Reads the microphone, finds speech, and keeps the recording of the current turn."""
 
@@ -322,6 +375,7 @@ class Listener:
         self.lock = threading.Lock()
         self.frames: list[np.ndarray] = []
         self.recording = False
+        self.restore: tuple[str, str] | None = None  # (headset address, the profile it had before)
 
     def start(self) -> None:
         if self.thread and self.thread.is_alive():
@@ -332,7 +386,24 @@ class Listener:
             emit(event="error", message="no microphone found")
             return
         self.source = picked[0]
-        emit(event="source", name=picked[0], description=picked[1])
+        label = picked[1]
+        address = bt_address(picked[0]) if picked[0].startswith("bluez_input") else None
+        if address:
+            # A Bluetooth headset has no microphone in music mode. Switch to call mode while listening.
+            dev = bt_device(address)
+            self.restore = (address, dev[1]) if dev and dev[1] and not dev[1].startswith("headset") else None
+            now = bt_set_profile(address, ("headset-head-unit", "headset-head-unit-cvsd"))
+            if now:
+                time.sleep(1.0)  # the headset's nodes are rebuilt when the profile changes
+                picked2 = pick_source()
+                if picked2 and bt_address(picked2[0]) == address:
+                    self.source = picked2[0]
+                label = f"{label} (call mode)"
+            if self.speaker is not None:
+                self.speaker.target = pick_sink(address)
+        elif self.speaker is not None:
+            self.speaker.target = None
+        emit(event="source", name=self.source, description=label)
         self.stop_flag.clear()
         self.thread = threading.Thread(target=self._run, name="listener", daemon=True)
         self.thread.start()
@@ -341,6 +412,11 @@ class Listener:
         self.stop_flag.set()
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
+        # Give the headset back to music mode.
+        if self.restore:
+            address, profile = self.restore
+            self.restore = None
+            bt_set_profile(address, (profile,))
 
     def finish(self) -> None:
         audio = self._take()
