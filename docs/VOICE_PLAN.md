@@ -1,0 +1,110 @@
+# Voice plan: talk to it like a person
+
+This is a living document. Anything the owner asks for about voice is added to the list below and committed.
+The goal in one sentence: **it should feel like talking to a person, not to a robot.**
+
+## 1. Requirements (the owner's words, numbered)
+
+| # | Requirement | Status |
+|---|---|---|
+| R1 | Whenever I call it ("Hey Jarvis"), it responds. It listens at all times, like Siri. | wake works; re-arm bug fixed (phantom wake) |
+| R2 | **Even while it is explaining something I can interrupt it and ask, and it speaks normally without any issues.** | NOT DONE: this plan |
+| R3 | It should speak naturally, like a human; add emotion so it feels alive. | partly (voice chosen: Kokoro af_bella); emotion not done |
+| R4 | The orb appears at the bottom middle of the screen over any other application, rising in with an animation, **only the orb** (no box), a bit bigger. | done |
+| R5 | The listening sound is the soft marimba (number 1). Low and pleasant, nothing high. | done |
+| R6 | When it starts listening there must be no 3 to 5 second delay that loses speech. | done (0.4 s; models preloaded) |
+| R7 | The tuning session must be redesigned (it did not work): sentences on screen, one continuous recording. | later phase (P7) |
+| R8 | Everything stays on this computer. Nothing is recorded or kept before the wake phrase. | holds |
+| R9 | Voice never approves or runs a command. The student approves in the interface. | holds |
+
+Rule: new asks are appended here with a number and committed.
+
+## 2. How it works today
+
+```
+ headset/mic --pw-record--> worker.py ------------------------------------------+
+                            |  Silero VAD, "hey jarvis" model (wake mode)       |
+                            |  faster-whisper small.en  (speech -> text)        |
+                            |  Kokoro af_bella / Piper  (text -> speech)        |
+                            +--JSON lines--> desktop/src/voice.rs --events--> window (React)
+                                                                                |
+   ui/src/voice/turns.ts   turn-taking state machine (ticks come from level events)
+   ui/src/voice/useVoice.ts  asks the assistant, speaks the STORED reply sentence by sentence
+   ui/src/components/VoiceStage / OverlayApp   the orb (in-app, and the floating window)
+   crates/ (Backend session)  `ask` streams "reply" pieces; one shared `stop` flag cancels
+```
+
+Who owns what: `voice/`, `ui/`, `desktop/src/voice.rs` are the Interface session's. `crates/` is the Backend session's.
+
+## 3. Gaps against R2 and R3 (found by reading the code, and by an independent review)
+
+1. **It speaks only after the whole reply is stored.** Speech starts seconds late. (The backend already streams the reply in pieces.)
+2. **Interruption cannot work properly.** While it speaks, the worker ignores the microphone ("half duplex") unless the owner ticks a headphones box, and even then the decision travels worker -> desktop -> window -> worker, through a window that may be minimized. That cannot feel human. (A review found that barge-in could not trigger at all; the clock-driven fix helps but the path is still too long.)
+3. **Nothing happens to the reply that was cut.** The assistant does not know what was already said when you cut in.
+4. **"Hey Jarvis" is ignored while it speaks.**
+5. **On laptop speakers it would hear itself.** Only a headset avoids this today.
+6. **One `pw-play` process per sentence** leaves small gaps and can clip the first syllable on Bluetooth.
+7. **No quick acknowledgement,** one speaking pace for everything, no emotion.
+
+## 4. The new architecture
+
+Principles:
+- **Timing-critical audio decisions live in the worker, next to the audio.** Ducking, stopping and resuming speech happen in under a few hundred milliseconds, without a round trip through the interface. The interface keeps conversation-level decisions: what to ask, what to cancel, what to say next.
+- **Stream everything.** Reply pieces -> speakable text -> speech, sentence by sentence, as they arrive. One player process per reply.
+- **The microphone is always open while the conversation lasts,** including while the assistant speaks.
+
+```
+                        reply pieces (streaming)
+  assistant  ------------------------------------------>  UI: StreamingSpeaker
+  (crates/)   <---- cancel (reply only) ----+               |  filter: only prose (open code fences tracked)
+                                            |               |  speak_begin / speak_text / speak_end
+                                            |               v
+                                    UI: ConversationManager        worker: PlaybackLoop (one player per reply)
+                                      remembers what was SPOKEN         |  ducks on speech onset (0.15 s)
+                                      adds it to the next question      |  stops if speech lasts 0.3 s
+                                            ^                           |  resumes if it was a cough
+                                            |   interrupted{id, spoken_text}
+                                            +---------------------------+
+  microphone --(echo-cancelled when on speakers)--> worker: CaptureLoop: VAD + wake model run ALL the time
+```
+
+Tools and parts:
+- **PipeWire `libpipewire-module-echo-cancel`** (installed; WebRTC audio processing is present) for laptop speakers: loaded at runtime with named nodes, unloaded on exit, speech and chime routed through its sink so it has a reference. No persistent system config without asking.
+- **Existing:** Silero VAD, openWakeWord, faster-whisper, Kokoro, the marimba chime, the floating orb.
+- **No new downloads** are needed for phases 1 to 5.
+
+Interruption rules (worker):
+1. Speech onset while it is speaking: duck the volume at once (a person lowers their voice when you start to talk).
+2. If your speech lasts about 300 ms: stop the player, emit `interrupted` with the text actually spoken so far, and listen to you.
+3. If it was a click or a cough (under 300 ms): resume at full volume. Nothing is lost.
+4. "Hey Jarvis" during speech always interrupts. Its own voice saying "Jarvis" must not trigger it (the speech is excluded from the wake model while it plays, or echo-cancelled).
+
+Cancel rules (interface), because the backend has one shared stop flag:
+- Cancel only while a **reply** is being written. Never while a command or an agent is running (it would kill the student's tool).
+- A cancelled request is a normal outcome in voice, not an error.
+- The next question carries a short note of what was spoken before the cut, so the assistant can answer what the owner actually heard.
+
+## 5. Phases (each with a numeric target and a scripted test; commit per phase)
+
+| Phase | What | Target | Test |
+|---|---|---|---|
+| P1 | Stream speech from the reply pieces; one player per reply; speakable filter that tracks open code fences; never speak the stored message a second time | first spoken word within 1.5 s of the owner stopping (cloud model) | scripted: fake reply stream with a code fence split across chunks |
+| P2 | Worker-side interruption: duck, stop, resume, `interrupted{spoken_text}` | audio stopped within 300 ms of speech onset; a 150 ms blip does not stop it | file-as-microphone harness: overlapping speech stops playback; a cough does not; the event carries the spoken text |
+| P3 | Cancel semantics + context handoff (needs a Backend request) | an interrupted reply costs no red error card; the next answer refers to what was heard | UI logic tests; Backend test for a reply-only cancel |
+| P4 | "Hey Jarvis" while it speaks | interrupts within 500 ms; own voice never triggers it | harness |
+| P5 | Echo cancellation for speakers | 15 dB or more of echo removed; interruption works on laptop speakers | measured with the loopback harness |
+| P6 | Naturalness: short acknowledgement when the first sentence is more than 0.7 s away, pace per state, emotion cues, the orb reacting to tone | owner's judgement | listening session |
+| P7 | Tuning session redesign: sentences in a floating window, one continuous recording, per-sentence scoring | complete 15 sentences with no stall | scripted |
+
+## 6. Requests to the Backend session (`crates/`)
+
+1. A **reply-only cancel** (a separate flag from the one tool runs use), whose cancelled `ask` returns normally with the partial reply saved, marked as interrupted, and records no failure note.
+2. Keep the partial reply in the conversation history so the next turn sees it.
+3. (Optional) the "spoken-style" line in `SYSTEM` that was already requested.
+
+## 7. Risks and constraints
+
+- Voice never approves or runs anything. Nothing is recorded before the wake phrase. No audio leaves this computer.
+- A Bluetooth headset in call mode is narrowband; a wired headset or the laptop microphone is better for accuracy.
+- Test processes that switch the headset profile can disturb the running app's microphone. Tests use the file-as-microphone mode, which skips profile switching.
+- Echo cancellation changes system audio routing: it must be loaded and unloaded cleanly and must never become the default device.
