@@ -5,6 +5,8 @@ import { ChatCommandPane } from './components/ChatCommandPane';
 import { ExecutionStudio } from './components/ExecutionStudio';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
+import { VoiceStage, type StageTask } from './components/VoiceStage';
+import type { VoiceOrbState } from './orb/VoiceOrb';
 import { ResizeHandle, usePersistentFlag, usePersistentNumber } from './layout';
 import { BackendStatusModal } from './components/modals/BackendStatusModal';
 import { ChallengeModal } from './components/modals/ChallengeModal';
@@ -18,11 +20,25 @@ import type {
   WorkspaceState,
 } from './types';
 
-export default function App() {
+/** Only the dev harness passes this, to show the voice stage without a microphone. */
+export interface DemoVoice {
+  on: boolean;
+  state?: VoiceOrbState;
+  caption?: string;
+  transcript?: string;
+  tasks?: StageTask[];
+}
+
+export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [theme, setTheme] = useState<ThemeMode>('dark');
   const [modelId, setModelId] = useState<AgentModelId>('claude');
   const [activeTab, setActiveTab] = useState<StudioTab>('investigate');
+  // The first screen is a clean home; it becomes the conversation view after the first question.
+  const [home, setHome] = useState(true);
+  const [voiceOn, setVoiceOn] = useState(demoVoice?.on ?? false);
+  const [orbInfo, setOrbInfo] = useState<{ state: VoiceOrbState; caption?: string }>({ state: 'idle' });
+  const stageLevel = useRef(0);
   // Panels: widths are remembered; narrow windows start with the tools panel closed.
   const [sidebarOpen, setSidebarOpen] = usePersistentFlag('ctfdeck.sidebar', true);
   const [studioOpen, setStudioOpen] = usePersistentFlag('ctfdeck.studio', window.innerWidth >= 1150);
@@ -170,7 +186,16 @@ export default function App() {
     };
   }, [replaceChallengeInState, addFile]);
 
+  /** Picking a challenge in the sidebar opens its conversation. */
   const handleSelectChallenge = (id: string) => {
+    setHome(false);
+    setLive('');
+    setPendingPrompt('');
+    setWorkspace((prev) => (prev ? { ...prev, activeChallengeId: id } : prev));
+  };
+
+  /** On the home screen the chooser only changes which challenge the question goes to. */
+  const handlePickOnHome = (id: string) => {
     setLive('');
     setPendingPrompt('');
     setWorkspace((prev) => (prev ? { ...prev, activeChallengeId: id } : prev));
@@ -179,6 +204,7 @@ export default function App() {
   /** Returns false if it failed, so the question can be put back. */
   const handleSendCommand = async (prompt: string, imageBase64?: string) => {
     if (!activeChallenge || isBusy || running) return false;
+    setHome(false);
     setIsBusy(true);
     setPendingPrompt(prompt);
     try {
@@ -340,6 +366,43 @@ export default function App() {
     );
   }
 
+  // What is going on right now, in words, for the side card.
+  const lastLine = (text: string) => text.trim().split('\n').filter(Boolean).pop()?.slice(0, 160);
+  const tasks: StageTask[] = [];
+  if (demoVoice?.tasks) tasks.push(...demoVoice.tasks);
+  if (resolvingApprovalId) {
+    const a = activeChallenge.messages.find((m) => m.approval?.id === resolvingApprovalId)?.approval;
+    tasks.push({ id: 'tool', label: a ? `Running ${a.commandPreview}` : 'Running the command', detail: lastLine(live) });
+  } else if (running) {
+    tasks.push({ id: 'tool', label: 'Running a tool', detail: lastLine(live) });
+  }
+  for (const w of activeChallenge.squadWorkers) {
+    if (w.status === 'running' || w.status === 'waiting_approval') {
+      tasks.push({
+        id: w.id,
+        label: w.role,
+        detail: w.task,
+        progress: w.progress > 1 ? w.progress / 100 : w.progress,
+        waiting: w.status === 'waiting_approval',
+      });
+    }
+  }
+  const working = tasks.length > 0;
+  if (isBusy && !working) tasks.push({ id: 'think', label: 'Thinking it through', detail: undefined });
+  // Agents and tools at work move the orb to the side. Talking with it fills the screen.
+  const stageMode = working ? 'dock' : voiceOn ? 'takeover' : 'hidden';
+  const stageState: VoiceOrbState = demoVoice?.state ?? orbInfo.state;
+  const stageCaption = demoVoice?.caption ?? orbInfo.caption ?? '';
+
+  const toggleVoice = () => {
+    if (voiceOn) {
+      setVoiceOn(false);
+      return;
+    }
+    // Voice needs speech tools that are not part of the app yet.
+    showToast('Voice is not set up yet: no microphone or speech engine is installed.');
+  };
+
   const openStudioTab = (tab: StudioTab) => {
     setActiveTab(tab);
     setStudioOpen(true);
@@ -363,9 +426,9 @@ export default function App() {
       )}
 
       <TitleBar
-        title={`${activeChallenge.name} · ${activeChallenge.category}`}
+        title={home ? 'CTFDeck' : `${activeChallenge.name} · ${activeChallenge.category}`}
         sidebarOpen={sidebarOpen}
-        studioOpen={studioOpen}
+        studioOpen={studioOpen && !home}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleStudio={() => setStudioOpen((v) => !v)}
       />
@@ -375,7 +438,7 @@ export default function App() {
         <>
           <Sidebar
             challenges={workspace.challenges}
-            activeChallengeId={activeChallenge.id}
+            activeChallengeId={home ? '' : activeChallenge.id}
             theme={theme}
             connected={connected}
             width={sidebarWidth}
@@ -398,6 +461,15 @@ export default function App() {
         resolvingApprovalId={resolvingApprovalId}
         pendingPrompt={pendingPrompt}
         live={live}
+        home={home}
+        challenges={workspace.challenges}
+        onSelectChallenge={handlePickOnHome}
+        onNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
+        voiceOn={voiceOn}
+        onToggleVoice={toggleVoice}
+        onOrbState={(state, caption) => setOrbInfo((o) => (o.state === state && o.caption === caption ? o : { state, caption }))}
+        orbElsewhere={stageMode !== 'hidden'}
+        orbLevelRef={stageLevel}
         onOpenStudioTab={openStudioTab}
         onSelectModel={setModelId}
         onOpenChallengeModal={(editMode) => setChallengeModalState({ open: true, editMode })}
@@ -420,7 +492,7 @@ export default function App() {
         }}
       />
 
-      {studioOpen && (
+      {studioOpen && !home && (
         <>
           <ResizeHandle label="Resize the tools panel" onDrag={(dx) => setStudioWidth((w) => Math.min(maxStudio, w - dx))} />
           <div style={{ width: Math.min(studioWidth, maxStudio) }} className="shrink-0 h-full min-w-0">
@@ -453,6 +525,18 @@ export default function App() {
       )}
 
       </div>
+
+      <VoiceStage
+        mode={stageMode}
+        state={stageState}
+        caption={stageCaption || (stageMode === 'dock' ? 'Working…' : 'Listening…')}
+        level={stageLevel}
+        theme={theme}
+        tasks={tasks}
+        transcript={demoVoice?.transcript}
+        onStop={() => api.stop().catch((e) => showToast(String(e)))}
+        onEndVoice={() => setVoiceOn(false)}
+      />
 
       {/* Modals */}
       <ScreenCaptureModal

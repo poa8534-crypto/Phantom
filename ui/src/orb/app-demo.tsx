@@ -11,6 +11,24 @@ import { ErrorBoundary } from '../components/ErrorBoundary';
 import type { Challenge } from '../types';
 
 const mode = new URLSearchParams(location.search).get('mode') ?? 'chat';
+// ?voice=listening|speaking|task shows the voice stage without a microphone.
+const voice = new URLSearchParams(location.search).get('voice');
+const demoVoice = voice
+  ? voice === 'task'
+    ? {
+        on: true,
+        state: 'thinking' as const,
+        caption: 'Extracting the archive from the image',
+        tasks: [
+          { id: '1', label: 'Running binwalk -e evidence.png', detail: 'extracting ZIP archive at 0x1A2F' },
+          { id: '2', label: 'Forensics agent', detail: 'Checking the embedded files', progress: 0.6 },
+          { id: '3', label: 'Web agent', detail: 'Waiting for your OK on a request', waiting: true },
+        ],
+      }
+    : voice === 'speaking'
+      ? { on: true, state: 'speaking' as const, caption: 'Speaking…', transcript: 'The image carries a ZIP archive after the PNG data. I extracted it and found a text file with the next clue.' }
+      : { on: true, state: 'listening' as const, caption: 'Listening…', transcript: 'Where do I start with the image?' }
+  : undefined;
 
 const cbs = new Map<number, (e: unknown) => void>();
 let n = 1;
@@ -72,7 +90,7 @@ const challenges = [
 ];
 const workspace = { activeChallengeId: 'c1', challenges };
 
-createRoot(document.getElementById('root')!).render(<ErrorBoundary label="demo"><App /></ErrorBoundary>);
+createRoot(document.getElementById('root')!).render(<ErrorBoundary label="demo"><App demoVoice={demoVoice} /></ErrorBoundary>);
 
 // ?tab=Runs opens that tab of the tools panel; ?theme=light switches the theme.
 const params = new URLSearchParams(location.search);
@@ -80,5 +98,6 @@ setTimeout(() => {
   const buttons = [...document.querySelectorAll('button')];
   const tab = params.get('tab');
   if (tab) buttons.find((b) => b.getAttribute('role') === 'tab' && b.textContent?.startsWith(tab))?.click();
+  if (params.get('view') === 'chat') document.querySelector<HTMLElement>('nav button[aria-current], nav .overflow-y-auto button')?.click();
   if (params.get('theme') === 'light') buttons.find((b) => b.textContent?.trim() === 'Light')?.click();
 }, 400);

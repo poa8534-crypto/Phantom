@@ -141,7 +141,7 @@
 
 /* Speed: blurring what lies behind redraws it on every frame, which WebKitGTK
    does on the processor. The panels are opaque enough without it. */
-*, *::before, *::after {
+*:not(.allow-blur), *:not(.allow-blur)::before, *:not(.allow-blur)::after {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }

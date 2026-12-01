@@ -3,6 +3,9 @@ import {
   Camera,
   ChevronDown,
   FileUp,
+  Folder,
+  Mic,
+  Plus,
   Pencil,
   Square,
 } from 'lucide-react';
@@ -90,6 +93,19 @@ interface ChatCommandPaneProps {
   onConnectionChange: (state: RemoteState) => void;
   live: string;
   onOpenStudioTab: (tab: StudioTab) => void;
+  /** The clean first screen: no conversation yet, nothing else on screen. */
+  home: boolean;
+  challenges: Challenge[];
+  onSelectChallenge: (id: string) => void;
+  onNewChallenge: () => void;
+  voiceOn: boolean;
+  onToggleVoice: () => void;
+  /** Reports what the orb is doing, so the voice stage can mirror it. */
+  onOrbState?: (state: VoiceOrbState, caption?: string) => void;
+  /** The voice stage shows the orb, so the small one in the conversation hides. */
+  orbElsewhere?: boolean;
+  /** Shared pulse level, so both orbs move together. */
+  orbLevelRef?: { current: number };
 }
 
 export function ChatCommandPane({
@@ -111,13 +127,23 @@ export function ChatCommandPane({
   onConnectionChange,
   live,
   onOpenStudioTab,
+  home,
+  challenges,
+  onSelectChallenge,
+  onNewChallenge,
+  voiceOn,
+  onToggleVoice,
+  onOrbState,
+  orbElsewhere = false,
+  orbLevelRef,
 }: ChatCommandPaneProps) {
   const [prompt, setPrompt] = useState('');
   // Kept here so that streaming a reply redraws only this pane.
   const [draft, setDraft] = useState('');
   // Drives the orb's pulse. Streamed text and keystrokes bump it; it decays
   // on its own so the orb breathes with the activity, not a fixed loop.
-  const orbLevel = useRef(0);
+  const ownLevel = useRef(0);
+  const orbLevel = orbLevelRef ?? ownLevel;
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
@@ -160,6 +186,7 @@ export function ChatCommandPane({
     if (!isBusy) setDraft('');
   }, [isBusy]);
   const [showModelPopover, setShowModelPopover] = useState(false);
+  const [showChallengePicker, setShowChallengePicker] = useState(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const model = MODELS.find((m) => m.id === modelId)!;
   const elapsed = useElapsed(isBusy);
@@ -215,6 +242,11 @@ export function ChatCommandPane({
     orbState = 'failed';
   }
 
+  // Let the app mirror what the orb is doing (the voice stage uses it).
+  useEffect(() => {
+    onOrbState?.(orbState, orbCaption);
+  }, [orbState, orbCaption, onOrbState]);
+
   const empty = activeChallenge.messages.length === 0 && !isBusy;
   const suggestions: [string, string][] = [
     ['Where do I start?', 'Where should I start with this challenge? Suggest one command.'],
@@ -238,6 +270,207 @@ export function ChatCommandPane({
   );
   const iconBtn =
     'h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/8 hover:text-slate-800 dark:hover:text-slate-100 transition';
+
+  const modelPicker = (up: boolean) => (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setShowModelPopover((v) => !v)}
+        className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-white/12 hover:border-emerald-500/50 text-[11.5px] font-mono text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition whitespace-nowrap"
+      >
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+        <span>
+          {model.name}
+          {model.local ? ' · local' : ' · cloud'}
+        </span>
+        <ChevronDown className="w-3 h-3 opacity-70" />
+      </button>
+
+      {showModelPopover && (
+        <div className={`absolute right-0 ${up ? 'bottom-full mb-2' : 'mt-2'} w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-2 z-40`}>
+          <div className="px-2.5 py-1.5 border-b border-slate-200 dark:border-white/8 mb-1">
+            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Model</div>
+            <div className="text-[11px] text-slate-500">Models only reply with text. You approve every command.</div>
+          </div>
+          <div className="space-y-1">
+            {MODELS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  onSelectModel(m.id);
+                  setShowModelPopover(false);
+                }}
+                className={`w-full text-left p-2.5 rounded-lg flex items-start justify-between gap-2 transition ${
+                  modelId === m.id
+                    ? 'bg-emerald-500/10 border border-emerald-500/40'
+                    : 'border border-transparent hover:bg-slate-100 dark:hover:bg-white/5'
+                }`}
+              >
+                <div>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">{m.name}</div>
+                  <div className="text-[11px] text-slate-500">{m.detail}</div>
+                </div>
+                <span
+                  className={`text-[10px] font-mono font-semibold shrink-0 ${
+                    m.local ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {m.local ? 'LOCAL' : 'CLOUD'}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const composer = (home: boolean) => (
+  <div className={`shrink-0 px-5 ${home ? 'pb-8 pt-2' : 'pb-4 pt-2'}`}>
+    <div className={`mx-auto w-full ${home ? 'max-w-2xl' : 'max-w-3xl'} space-y-2`}>
+      {!home && !empty && chips}
+      <div className="rounded-2xl bg-white dark:bg-[#0f1513] border border-slate-300 dark:border-white/12 focus-within:border-emerald-500/70 transition p-2.5">
+        <textarea
+          rows={2}
+          value={prompt}
+          onChange={(e) => {
+            setPrompt(e.target.value);
+            orbLevel.current = Math.min(1, orbLevel.current + 0.5);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              handleSubmit();
+            }
+          }}
+          className="w-full px-1.5 py-0.5 text-[13.5px] text-slate-900 dark:text-slate-50 placeholder-slate-400 dark:placeholder-slate-500 bg-transparent focus:outline-none resize-none leading-relaxed"
+          placeholder="Ask about the challenge. The agent suggests a tool; you decide whether it runs."
+        />
+        <div className="flex items-center justify-between pt-1">
+          <div className="flex items-center gap-0.5">
+            <button type="button" onClick={onPickFile} title="Add a file" aria-label="Add a file" className={iconBtn}>
+              <FileUp className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={onOpenScreenCapture} title="Capture the screen" aria-label="Capture the screen" className={iconBtn}>
+              <Camera className="w-4 h-4" />
+            </button>
+            {home && <div className="ml-1.5">{modelPicker(true)}</div>}
+          </div>
+          <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleVoice}
+            aria-label={voiceOn ? 'Stop voice' : 'Talk'}
+            title={voiceOn ? 'Stop voice' : 'Talk to the agent'}
+            aria-pressed={voiceOn}
+            className={`h-8 w-8 rounded-full flex items-center justify-center transition ${
+              voiceOn ? 'bg-emerald-600 text-white' : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/8 hover:text-slate-800 dark:hover:text-slate-100'
+            }`}
+          >
+            <Mic className="w-4 h-4" />
+          </button>
+          {isBusy ? (
+            <button
+              type="button"
+              onClick={onStop}
+              aria-label="Stop"
+              title="Stop"
+              className="h-8 w-8 rounded-full bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 flex items-center justify-center"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!prompt.trim()}
+              onClick={handleSubmit}
+              aria-label="Send"
+              title="Send (Enter)"
+              className="h-8 w-8 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center transition disabled:opacity-30"
+            >
+              <ArrowUp className="w-4 h-4" />
+            </button>
+          )}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  );
+
+  const challengePicker = (
+    <div className="relative mx-auto w-full max-w-2xl px-5">
+      <button
+        type="button"
+        onClick={() => setShowChallengePicker((v) => !v)}
+        className="h-8 px-3 rounded-lg flex items-center gap-2 text-[12.5px] text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-white/6 transition"
+      >
+        <Folder className="w-3.5 h-3.5" />
+        <span className="truncate max-w-[260px]">{activeChallenge.name}</span>
+        <span className="font-mono text-[11px] text-slate-500">{activeChallenge.category}</span>
+        <ChevronDown className="w-3 h-3 opacity-70" />
+      </button>
+      {showChallengePicker && (
+        <div className="absolute left-5 bottom-full mb-1 w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-1.5 z-40 max-h-72 overflow-y-auto">
+          {challenges.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                onSelectChallenge(c.id);
+                setShowChallengePicker(false);
+              }}
+              className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 transition ${
+                c.id === activeChallenge.id ? 'bg-emerald-500/10' : 'hover:bg-slate-100 dark:hover:bg-white/5'
+              }`}
+            >
+              <span className="min-w-0">
+                <span className="block text-xs font-medium text-slate-900 dark:text-slate-100 truncate">{c.name}</span>
+                <span className="block text-[10.5px] font-mono text-slate-500">{c.category}</span>
+              </span>
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setShowChallengePicker(false);
+              onNewChallenge();
+            }}
+            className="w-full text-left px-2.5 py-2 rounded-lg flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 hover:bg-slate-100 dark:hover:bg-white/5"
+          >
+            <Plus className="w-3.5 h-3.5" /> New challenge
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  if (home) {
+    return (
+      <section className="relative flex-1 min-w-[420px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
+        <div className="absolute top-2 right-3 z-20">
+          <ConnectionMenu onChanged={onConnectionChange} />
+        </div>
+        <div className="flex-1 min-h-0 flex items-center justify-center px-6 pb-6">
+          <ErrorBoundary quiet label="orb">
+            <AssistantPresence
+              state={orbState}
+              caption={orbCaption ?? 'What are we solving?'}
+              level={orbLevel}
+              theme={theme}
+              variant="hero"
+              size={190}
+            />
+          </ErrorBoundary>
+        </div>
+        <div className="shrink-0 space-y-1">
+          {challengePicker}
+          {composer(true)}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="relative flex-1 min-w-[420px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
@@ -264,63 +497,11 @@ export function ChatCommandPane({
         <div className="ml-auto flex items-center gap-2 shrink-0">
           <ConnectionMenu onChanged={onConnectionChange} />
 
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowModelPopover((v) => !v)}
-              className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-white/12 hover:border-emerald-500/50 text-[11.5px] font-mono text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition whitespace-nowrap"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              <span>
-                {model.name}
-                {model.local ? ' · local' : ' · cloud'}
-              </span>
-              <ChevronDown className="w-3 h-3 opacity-70" />
-            </button>
-
-            {showModelPopover && (
-              <div className="absolute right-0 mt-2 w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-2 z-40">
-                <div className="px-2.5 py-1.5 border-b border-slate-200 dark:border-white/8 mb-1">
-                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Model</div>
-                  <div className="text-[11px] text-slate-500">Models only reply with text. You approve every command.</div>
-                </div>
-                <div className="space-y-1">
-                  {MODELS.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectModel(m.id);
-                        setShowModelPopover(false);
-                      }}
-                      className={`w-full text-left p-2.5 rounded-lg flex items-start justify-between gap-2 transition ${
-                        modelId === m.id
-                          ? 'bg-emerald-500/10 border border-emerald-500/40'
-                          : 'border border-transparent hover:bg-slate-100 dark:hover:bg-white/5'
-                      }`}
-                    >
-                      <div>
-                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">{m.name}</div>
-                        <div className="text-[11px] text-slate-500">{m.detail}</div>
-                      </div>
-                      <span
-                        className={`text-[10px] font-mono font-semibold shrink-0 ${
-                          m.local ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {m.local ? 'LOCAL' : 'CLOUD'}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
+          {modelPicker(false)}
         </div>
       </header>
 
-      {!empty && (
+      {!empty && !orbElsewhere && (
         <ErrorBoundary quiet label="orb">
           <AssistantPresence state={orbState} caption={orbCaption} level={orbLevel} theme={theme} />
         </ErrorBoundary>
@@ -421,62 +602,7 @@ export function ChatCommandPane({
         </div>
       </div>
 
-      {/* Composer */}
-      <div className="shrink-0 px-5 pb-4 pt-2">
-        <div className="mx-auto w-full max-w-3xl space-y-2">
-          {!empty && chips}
-          <div className="rounded-2xl bg-white dark:bg-[#0f1513] border border-slate-300 dark:border-white/12 focus-within:border-emerald-500/70 transition p-2.5">
-            <textarea
-              rows={2}
-              value={prompt}
-              onChange={(e) => {
-                setPrompt(e.target.value);
-                orbLevel.current = Math.min(1, orbLevel.current + 0.5);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSubmit();
-                }
-              }}
-              className="w-full px-1.5 py-0.5 text-[13.5px] text-slate-900 dark:text-slate-50 placeholder-slate-400 dark:placeholder-slate-500 bg-transparent focus:outline-none resize-none leading-relaxed"
-              placeholder="Ask about the challenge. The agent suggests a tool; you decide whether it runs."
-            />
-            <div className="flex items-center justify-between pt-1">
-              <div className="flex items-center gap-0.5">
-                <button type="button" onClick={onPickFile} title="Add a file" aria-label="Add a file" className={iconBtn}>
-                  <FileUp className="w-4 h-4" />
-                </button>
-                <button type="button" onClick={onOpenScreenCapture} title="Capture the screen" aria-label="Capture the screen" className={iconBtn}>
-                  <Camera className="w-4 h-4" />
-                </button>
-              </div>
-              {isBusy ? (
-                <button
-                  type="button"
-                  onClick={onStop}
-                  aria-label="Stop"
-                  title="Stop"
-                  className="h-8 w-8 rounded-full bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 flex items-center justify-center"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!prompt.trim()}
-                  onClick={handleSubmit}
-                  aria-label="Send"
-                  title="Send (Enter)"
-                  className="h-8 w-8 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center transition disabled:opacity-30"
-                >
-                  <ArrowUp className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      {composer(false)}
     </section>
   );
 }
