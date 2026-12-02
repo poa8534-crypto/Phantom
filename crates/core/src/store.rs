@@ -301,6 +301,14 @@ impl Store {
         Ok(q.query_map([], challenge_row)?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The challenges that were archived, newest first.
+    pub fn archived_challenges(&self) -> Result<Vec<Challenge>> {
+        let mut q = self.db.prepare(
+            "SELECT * FROM challenges WHERE id IN (SELECT challenge_id FROM archived) ORDER BY id DESC",
+        )?;
+        Ok(q.query_map([], challenge_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Hide a challenge from the list, or bring it back. Nothing is removed.
     pub fn set_archived(&self, id: i64, archived: bool) -> Result<()> {
         if archived {
@@ -574,6 +582,7 @@ mod tests {
         let a = store.save_challenge("a", "web", "").unwrap();
         let b = store.save_challenge("b", "web", "").unwrap();
         store.set_archived(a.id, true).unwrap();
+        assert_eq!(store.archived_challenges().unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), [a.id]);
         assert_eq!(store.visible_challenges().unwrap().len(), 1);
         assert_eq!(store.challenges().unwrap().len(), 2);
         store.set_archived(a.id, false).unwrap();

@@ -7,3 +7,4 @@ target-*/
 .claude/
 node_modules/
 ui/node_modules
+harness/gen/

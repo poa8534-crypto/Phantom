@@ -1,0 +1,19 @@
+# The thin client for an Intel Mac. Run by hand: Actions, "Mac harness", Run workflow.
+name: Mac harness
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  dmg:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-apple-darwin
+      - run: npx --yes @tauri-apps/cli@2.13.0 build --target x86_64-apple-darwin --bundles dmg
+        working-directory: harness
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phantom-harness-intel-mac
+          path: harness/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error

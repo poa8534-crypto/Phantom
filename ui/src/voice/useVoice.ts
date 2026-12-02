@@ -7,6 +7,7 @@ import { lastIdBefore } from './asking';
 import { ACKNOWLEDGEMENTS, moodOf, nextPace, paceIntent, PITCH, SPEED, type Mood } from './mood';
 import { api } from '../api';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
+import { savedVoice } from './voices';
 import { voiceApi, type VoiceCommand, type VoiceEvent } from './client';
 import type { ChatMessage } from '../types';
 
@@ -133,7 +134,9 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   // handled on its own thread, so without this a "stop" could overtake the sentences before it.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const send = useCallback((cmd: VoiceCommand) => {
-    queue.current = queue.current.then(() => voiceApi.send(cmd)).catch((e) => notice.current(String(e)));
+    // Every sentence carries the voice chosen in Settings.
+    const out: VoiceCommand = cmd.cmd === 'speak' ? { ...cmd, voice: savedVoice() } : cmd;
+    queue.current = queue.current.then(() => voiceApi.send(out)).catch((e) => notice.current(String(e)));
   }, []);
 
   // The microphone was lost (the headset's link stalled, the worker died). With always-on listening, keep
@@ -603,7 +606,28 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     [send],
   );
 
+  // Settings: the pace (the same one "talk faster" changes) and a sample in the chosen voice.
+  const getPace = useCallback(() => pace.current, []);
+  const setPace = useCallback((value: number) => {
+    pace.current = Math.min(1.6, Math.max(0.7, value));
+    try {
+      localStorage.setItem('ctfdeck.voicePace', String(pace.current));
+    } catch {
+      /* not kept, still used */
+    }
+  }, []);
+  const preview = useCallback(() => {
+    if (state.current.voiceOn) return notice.current('End the conversation first, then try the voice.');
+    send({ cmd: 'stop_speaking' }); // "stop" silences every id used so far, so the sample takes a new one
+    const id = ++speechId.current;
+    send({ cmd: 'speak', id, text: 'Hello. This is how I will sound when I read my answers to you.', speed: pace.current });
+    send({ cmd: 'speak_end', id });
+  }, [send]);
+
   return {
+    getPace,
+    setPace,
+    preview,
     voiceOn: turn.voiceOn,
     phase: turn.phase,
     // Until the microphone is live, say so: it is not listening yet, and nothing said now is heard.

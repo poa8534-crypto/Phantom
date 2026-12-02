@@ -1,35 +1,29 @@
-import { Archive, Plus, Trash2 } from 'lucide-react';
+import { Archive, Plus, Settings, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import type { Challenge, ThemeMode } from '../types';
+import type { Challenge } from '../types';
 import { flagsToShow } from './barStatus';
 
 interface SidebarProps {
   challenges: Challenge[];
   activeChallengeId: string;
-  theme: ThemeMode;
   width: number;
   onSelectChallenge: (id: string) => void;
   onArchive: (id: string) => void;
   onDelete: (id: string) => void;
   onOpenNewChallenge: () => void;
-  onToggleTheme: () => void;
-  greetOn: boolean;
-  onToggleGreet: () => void;
+  onOpenSettings: () => void;
 }
 
 /** Challenges on the left, like the session list of a chat app. */
 export function Sidebar({
   challenges,
   activeChallengeId,
-  theme,
   width,
   onSelectChallenge,
   onArchive,
   onDelete,
   onOpenNewChallenge,
-  onToggleTheme,
-  greetOn,
-  onToggleGreet,
+  onOpenSettings,
 }: SidebarProps) {
   // Deleting asks twice: the first click arms it, the second does it.
   const [armed, setArmed] = useState<string | null>(null);
@@ -64,7 +58,7 @@ export function Sidebar({
               type="button"
               onClick={() => onSelectChallenge(c.id)}
               aria-current={active ? 'true' : undefined}
-              className={`w-full text-left rounded-xl px-3 py-1 flex items-center gap-2.5 transition border ${
+              className={`w-full text-left rounded-xl pl-3 pr-3 group-hover:pr-16 group-focus-within:pr-16 py-1.5 flex items-center gap-2.5 transition-colors border ${
                 active
                   ? 'bg-white dark:bg-white/10 border-slate-300 dark:border-white/20'
                   : 'border-slate-200 dark:border-white/10 hover:bg-slate-200/60 dark:hover:bg-white/5'
@@ -85,7 +79,7 @@ export function Sidebar({
                 </span>
               </span>
             </button>
-            <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+            <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto">
               {armed === c.id ? (
                 <button type="button" onClick={() => { setArmed(null); onDelete(c.id); }} className="h-6 px-2 rounded-md bg-red-600 text-white text-[11px]">
                   Delete?
@@ -106,31 +100,15 @@ export function Sidebar({
         })}
       </div>
 
-      <div className="shrink-0 pl-14 pr-3 pt-2 flex items-center justify-between text-[12px] text-slate-600 dark:text-slate-300">
-        <span>Greet me on open</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={greetOn}
-          aria-label="Greet me when the app opens"
-          onClick={onToggleGreet}
-          className={`h-5 w-9 rounded-full p-0.5 transition ${greetOn ? 'bg-emerald-600' : 'bg-slate-400'}`}
-        >
-          <span className={`block h-4 w-4 rounded-full bg-white transition-transform ${greetOn ? 'translate-x-4' : ''}`} />
-        </button>
-      </div>
       {/* Room on the left for the security shield. */}
-      <div className="shrink-0 h-14 pl-14 pr-3 border-t border-slate-200 dark:border-white/8 flex items-center justify-between text-[12px] text-slate-600 dark:text-slate-300">
-        <span>Dark mode</span>
+      <div className="shrink-0 h-14 pl-14 pr-3 border-t border-slate-200 dark:border-white/8 flex items-center">
         <button
           type="button"
-          role="switch"
-          aria-checked={theme === 'dark'}
-          aria-label="Dark mode"
-          onClick={onToggleTheme}
-          className={`h-5 w-9 rounded-full p-0.5 transition ${theme === 'dark' ? 'bg-emerald-600' : 'bg-slate-400'}`}
+          onClick={onOpenSettings}
+          className="w-full h-9 rounded-lg px-2.5 flex items-center gap-2 text-[12.5px] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/8 transition"
         >
-          <span className={`block h-4 w-4 rounded-full bg-white transition-transform ${theme === 'dark' ? 'translate-x-4' : ''}`} />
+          <Settings className="w-4 h-4" />
+          Settings
         </button>
       </div>
     </nav>

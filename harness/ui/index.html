@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phantom Harness</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <form id="pairing" hidden>
+    <h1>Connect to your computer</h1>
+    <p>On the computer that does the work, open Phantom, then Runs on, and tick "Let my other machines connect here".</p>
+    <label>Its Tailscale address<input id="host" placeholder="100.x.y.z" autocomplete="off" spellcheck="false" required /></label>
+    <label>Pairing code<input id="code" type="password" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="off" spellcheck="false" required /></label>
+    <button>Connect</button>
+    <p class="error" id="pair-error"></p>
+  </form>
+
+  <main id="app" hidden>
+    <header>
+      <select id="chats" aria-label="Chat"></select>
+      <button type="button" id="new">New chat</button>
+      <select id="model" aria-label="Model">
+        <option value="claude">Claude</option>
+        <option value="qwen">Qwen</option>
+        <option value="inkling">Inkling</option>
+      </select>
+      <button type="button" id="refresh">Refresh</button>
+      <button type="button" id="forget">Disconnect</button>
+    </header>
+    <section id="log" aria-live="polite"></section>
+    <p class="error" id="error"></p>
+    <form id="ask">
+      <textarea id="prompt" rows="2" placeholder="Type here. Your computer does the work." aria-label="Message"></textarea>
+      <button id="send">Send</button>
+      <button type="button" id="stop" hidden>Stop</button>
+    </form>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

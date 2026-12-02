@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The window may listen for progress from the computer doing the work.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

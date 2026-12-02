@@ -98,6 +98,7 @@ export const api = {
     call<{ state: WorkspaceState; id: string }>('create_challenge', { name, category, target, statement }),
   greet: (part: string, last: string, first: boolean) => call<{ text: string }>('greet', { part, last, first }),
   archive: (id: string, archived = true) => call<WorkspaceState>('archive_challenge', { id, archived }),
+  archived: () => call<{ id: string; name: string; category: string }[]>('archived_challenges'),
   remove: (id: string) => call<WorkspaceState>('delete_challenge', { id }),
   update: (id: string, patch: Record<string, string>) => call<Challenge>('update_challenge', { id, patch }),
   ask: (id: string, model: AgentModelId, prompt: string, image?: string, web = false, spoken = false) =>

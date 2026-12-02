@@ -19,7 +19,8 @@ Commands, on stdin:
     {"cmd": "stop"}                   close the microphone
     {"cmd": "finish"}                 the turn is over: transcribe what was recorded
     {"cmd": "discard"}                it was noise: throw the recording away
-    {"cmd": "speak", "text": "...", "id": 7, "speed": 1.0, "pitch": 1.0}   one sentence of reply 7 (pace 0.7 to 1.6, pitch 0.9 to 1.1);
+    {"cmd": "speak", "text": "...", "id": 7, "speed": 1.0, "pitch": 1.0, "voice": "af_heart"}   one sentence of reply 7 (pace 0.7 to 1.6,
+                                      pitch 0.9 to 1.1; voice is an English Kokoro voice, optional);
                                       all sentences of a reply share one player; each sentence gets a natural pitch contour
     {"cmd": "speak_end", "id": 7}             the last sentence of reply 7 has been sent
     {"cmd": "stop_speaking"}
@@ -256,7 +257,7 @@ class PiperEngine:
         self.rate = int(self.voice.config.sample_rate)
         self.label = VOICE
 
-    def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0):
+    def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0, voice: str = ""):
         for chunk in self.voice.synthesize(text):
             yield np.asarray(chunk.audio_float_array, dtype=np.float32)
 
@@ -273,14 +274,21 @@ class KokoroEngine:
         self.model = Kokoro(str(DATA / "kokoro" / "kokoro-v1.0.onnx"), str(DATA / "kokoro" / "voices-v1.0.bin"))
         self.label = KOKORO_VOICE
 
-    def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0):
+    def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0, voice: str = ""):
         # The voice model has no emotion control, so the melody is added here: the sentence is made a little slower
         # and then read back at a varying rate, which moves the pitch along a contour and gives back the pace.
         curve = contour(text, pitch)
         mean = float(curve.mean())
-        samples, rate = self.model.create(text, voice=KOKORO_VOICE, speed=max(0.5, min(2.0, speed / mean)), lang="en-us")
+        name = pick_voice(voice, self.model.get_voices())
+        lang = "en-gb" if name.startswith("b") else "en-us"
+        samples, rate = self.model.create(text, voice=name, speed=max(0.5, min(2.0, speed / mean)), lang=lang)
         self.rate = int(rate)
         yield intone(np.asarray(samples, dtype=np.float32), curve)
+
+
+def pick_voice(asked: str, available) -> str:
+    """The voice asked for, if it is an English one that exists; the configured one otherwise."""
+    return asked if re.fullmatch(r"[ab][fm]_[a-z]+", asked) and asked in available else KOKORO_VOICE
 
 
 def contour(text: str, pitch: float = 1.0, points: int = 64) -> np.ndarray:
@@ -364,13 +372,13 @@ class Speaker:
 
     # --- what the owner of this object calls -----------------------------------------------------
 
-    def say(self, speech_id: int, text: str, speed: float = 1.0, pitch: float = 1.0) -> None:
+    def say(self, speech_id: int, text: str, speed: float = 1.0, pitch: float = 1.0, voice: str = "") -> None:
         with self.lock:
             # A sentence of a reply that was already stopped must not start talking again.
             if speech_id <= self.floor:
                 return
             self.latest = max(self.latest, speech_id)
-            self.queue.put((speech_id, text, min(1.6, max(0.7, speed)), min(1.1, max(0.9, pitch))))
+            self.queue.put((speech_id, text, min(1.6, max(0.7, speed)), min(1.1, max(0.9, pitch)), voice))
 
     def end(self, speech_id: int) -> None:
         """The last sentence of this reply has been handed over; the player may close when it has played it."""
@@ -456,13 +464,13 @@ class Speaker:
             item = self.queue.get()
             if item is None:
                 return
-            sid, text, speed, pitch = item
+            sid, text, speed, pitch, voice = item
             if sid <= self.floor:
                 continue
             self.making = True
             try:
                 chunks: list | None = []
-                for chunk in self.engine.synth(text, speed, pitch):
+                for chunk in self.engine.synth(text, speed, pitch, voice):
                     if sid <= self.floor:
                         chunks = None
                         break
@@ -1280,7 +1288,7 @@ def serve() -> None:
             elif cmd == "speak":
                 text = str(msg.get("text", "")).strip()
                 if text:
-                    speaker.say(int(msg.get("id", 0)), text[:1500], float(msg.get("speed", 1.0)), float(msg.get("pitch", 1.0)))
+                    speaker.say(int(msg.get("id", 0)), text[:1500], float(msg.get("speed", 1.0)), float(msg.get("pitch", 1.0)), str(msg.get("voice", "")))
             elif cmd == "speak_end":
                 speaker.end(int(msg.get("id", 0)))
             elif cmd == "stop_speaking":

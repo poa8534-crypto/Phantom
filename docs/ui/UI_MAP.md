@@ -140,3 +140,15 @@ W3 needs new backend work if it should also list files made in the challenge's w
 |---|---|---|---|
 | C13 | Permission card above the chat | Ask before a target is touched; ask again for a new host | OK: lab, new host, No. Client and contest submit, expired ? |
 | C14 | "Type confirmed" box on a command card | Hold password guessing, DoS and destructive commands | OK in chat; in the Plan tab ? |
+
+## Settings (added 2 Dec)
+
+Opened from "Settings" at the bottom of the left sidebar; the dark mode and greeting switches moved here.
+
+| ID | Control | What it does | State |
+|---|---|---|---|
+| S1 | General | Dark mode, greeting, model that answers | OK: dark mode. Greeting and model not clicked |
+| S2 | Voice | Voice, pace, sample, wake phrase, interrupt, echo cancel | Shown; sound not heard ? |
+| S3 | Archived chats | Restore, or delete (two clicks) | OK |
+| S4 | Data and models | Offline mode, back up, unload local model | OK: back up. Others not clicked |
+

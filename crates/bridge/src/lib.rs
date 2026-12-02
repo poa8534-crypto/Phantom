@@ -346,6 +346,12 @@ pub fn archive(deck: &Deck, id: &str, archived: bool) -> Result<()> {
     deck.store.set_archived(c.id, archived)
 }
 
+/// The archived challenges, only as much as a list needs.
+pub fn archived(deck: &Deck) -> Result<Value> {
+    let all = deck.store.archived_challenges()?;
+    Ok(json!(all.iter().map(|c| json!({"id": c.id.to_string(), "name": c.name, "category": c.category})).collect::<Vec<_>>()))
+}
+
 /// Delete a challenge and everything recorded for it.
 pub fn remove(deck: &Deck, id: &str) -> Result<()> {
     let c = challenge(deck, id)?;

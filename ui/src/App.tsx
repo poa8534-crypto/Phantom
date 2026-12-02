@@ -8,6 +8,7 @@ import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
 import { firstToday, launchGreeting, partOfDay } from './greeting';
 import { Sidebar } from './components/Sidebar';
+import { SettingsModal } from './components/modals/SettingsModal';
 import { Subtitles } from './components/Subtitles';
 import { Outputs, REPORTS_CHANGED } from './components/Outputs';
 import { AgentsMap, nodesOf } from './components/AgentsMap';
@@ -102,6 +103,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     editMode: boolean;
   }>({ open: false, editMode: false });
   const [showBackendModal, setShowBackendModal] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [failure, setFailure] = useState('');
   const [pendingPrompt, setPendingPrompt] = useState('');
@@ -709,15 +711,12 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
           <Sidebar
             challenges={workspace.challenges}
             activeChallengeId={home ? '' : activeChallenge.id}
-            theme={theme}
             width={sidebarWidth}
             onSelectChallenge={handleSelectChallenge}
             onArchive={(id) => retire(id, 'archive')}
             onDelete={(id) => retire(id, 'delete')}
             onOpenNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
-            onToggleTheme={() => setLight((v) => !v)}
-            greetOn={greetOn}
-            onToggleGreet={() => setGreetOn((v) => !v)}
+            onOpenSettings={() => setShowSettings(true)}
           />
           <ResizeHandle label="Resize the sidebar" onDrag={(dx) => setSidebarWidth((w) => w + dx)} />
         </>
@@ -872,13 +871,30 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         onSave={handleSaveChallengeForm}
       />
 
+      <SettingsModal
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        dark={theme === 'dark'}
+        onToggleTheme={() => setLight((v) => !v)}
+        greetOn={greetOn}
+        onToggleGreet={() => setGreetOn((v) => !v)}
+        modelId={modelId}
+        onSelectModel={setModelId}
+        voice={voice}
+        onToast={showToast}
+        // The list comes back from the backend; the chat that is open stays open.
+        onWorkspace={(state) =>
+          setWorkspace((prev) => ({ ...state, activeChallengeId: prev && state.challenges.some((c) => c.id === prev.activeChallengeId) ? prev.activeChallengeId : state.activeChallengeId }))
+        }
+      />
+
       <BackendStatusModal open={showBackendModal} onClose={() => setShowBackendModal(false)} />
 
       <SecurityGuard />
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div data-covers role="status" className="fixed bottom-4 left-14 z-50 max-w-md px-3.5 py-2 rounded-xl bg-white dark:bg-[#0f1513] border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium shadow-lg flex items-center gap-2">
+        <div data-covers role="status" className="fixed bottom-16 left-14 z-50 max-w-md px-3.5 py-2 rounded-xl bg-white dark:bg-[#0f1513] border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium shadow-lg flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-500" />
           <span>{toastMsg}</span>
         </div>

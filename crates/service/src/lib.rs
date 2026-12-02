@@ -667,6 +667,7 @@ impl Service {
                 }
                 self.view(id)
             }
+            "archived_challenges" => bridge::archived(&lock(&self.deck)),
             "archive_challenge" => {
                 let deck = lock(&self.deck);
                 bridge::archive(&deck, text(args, "id")?, args["archived"] != false)?;

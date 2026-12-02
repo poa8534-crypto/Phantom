@@ -303,3 +303,7 @@ Add at the bottom: time, who, what. Mark requests with **REQUEST** and answer th
   propose password guessing and destructive commands on confirmed CTF targets (prompt lines in `assistant.rs`,
   `investigate.rs`, `verify.rs`; typed `confirmed` unchanged). Everything on `right-panel-browser` is being committed and
   pushed to `main`, and the real app rebuilt.
+- (2 Dec, night) On branch `settings-and-archive` (worktree `~/ctfdeck-ui`, not committed): sidebar rows keep room
+  for their buttons; Settings screen (`ui/src/components/modals/SettingsModal.tsx`) with archived chats and voice
+  choice (new `archived_challenges` command; `speak` takes `voice`); new `harness/` thin client for an Intel Mac and
+  `.github/workflows/mac-harness.yml` (never run).
