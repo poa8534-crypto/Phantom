@@ -13,6 +13,8 @@ interface SidebarProps {
   onDelete: (id: string) => void;
   onOpenNewChallenge: () => void;
   onToggleTheme: () => void;
+  greetOn: boolean;
+  onToggleGreet: () => void;
 }
 
 /** Challenges on the left, like the session list of a chat app. */
@@ -26,6 +28,8 @@ export function Sidebar({
   onDelete,
   onOpenNewChallenge,
   onToggleTheme,
+  greetOn,
+  onToggleGreet,
 }: SidebarProps) {
   // Deleting asks twice: the first click arms it, the second does it.
   const [armed, setArmed] = useState<string | null>(null);
@@ -102,6 +106,19 @@ export function Sidebar({
         })}
       </div>
 
+      <div className="shrink-0 pl-14 pr-3 pt-2 flex items-center justify-between text-[12px] text-slate-600 dark:text-slate-300">
+        <span>Greet me on open</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={greetOn}
+          aria-label="Greet me when the app opens"
+          onClick={onToggleGreet}
+          className={`h-5 w-9 rounded-full p-0.5 transition ${greetOn ? 'bg-emerald-600' : 'bg-slate-400'}`}
+        >
+          <span className={`block h-4 w-4 rounded-full bg-white transition-transform ${greetOn ? 'translate-x-4' : ''}`} />
+        </button>
+      </div>
       {/* Room on the left for the security shield. */}
       <div className="shrink-0 h-14 pl-14 pr-3 border-t border-slate-200 dark:border-white/8 flex items-center justify-between text-[12px] text-slate-600 dark:text-slate-300">
         <span>Dark mode</span>

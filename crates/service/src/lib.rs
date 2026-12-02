@@ -97,6 +97,34 @@ impl Service {
         lock(&self.deck).paths.data.clone()
     }
 
+    fn greet(&self, args: &Value) -> Result<Value> {
+        let field = |key: &str| args[key].as_str().unwrap_or("").chars().take(60).collect::<String>();
+        let (part, last, first) = (field("part"), field("last"), args["first"] == true);
+        if lock(&self.deck).store.setting("offline")?.as_deref() == Some("1") {
+            return Err("offline".into());
+        }
+        let ask = format!(
+            "Time of day: {part}. First time opening the app today: {first}. {}",
+            if last.is_empty() { "No earlier work.".to_string() } else { format!("Last worked on: {last}.") }
+        );
+        let request = Request {
+            system: "You are Phantom, a calm assistant for CTF work, greeting the student as the app opens. \
+                Say at most two short spoken sentences, warm and plain. If it is the first time today, greet for the time \
+                of day and ask how their day was. Otherwise say welcome back. If earlier work is named, offer to continue it \
+                or start something new. Never use their name, emoji or a list."
+                .into(),
+            prompt: ask,
+            image: None,
+            schema: None,
+            cancel: Default::default(),
+            web: false,
+            model: Some(deck_core::llm::HAIKU),
+        };
+        let mut sink = |_: &str| {};
+        let text = deck_core::llm::claude(&request, &mut sink)?;
+        Ok(json!({"text": text.trim()}))
+    }
+
     fn view(&self, id: &str) -> Result<Value> {
         bridge::view_of(&lock(&self.deck), id)
     }
@@ -242,6 +270,7 @@ impl Service {
                 schema: None,
                 cancel: Default::default(),
                 web: true,
+                model: Some(deck_core::llm::SONNET),
             }
         } else {
             let deck = lock(&self.deck);
@@ -480,6 +509,8 @@ impl Service {
                 )?;
                 Ok(json!({"id": id, "state": bridge::workspace(&deck)?}))
             }
+            // The opening line: Haiku, from a few facts. It never sees files, notes or targets.
+            "greet" => self.greet(args),
             "archive_challenge" => {
                 let deck = lock(&self.deck);
                 bridge::archive(&deck, text(args, "id")?, args["archived"] != false)?;

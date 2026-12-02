@@ -191,6 +191,7 @@ impl Deck {
             schema: None,
             cancel: Default::default(),
             web: false,
+            model: Some(llm::SONNET),
         })
     }
 

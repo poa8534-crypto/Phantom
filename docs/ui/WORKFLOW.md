@@ -10,7 +10,7 @@ Agree one step at a time. Nothing is built until its step is marked AGREED.
 - ARTEX is only used to check this computer, not target websites.
 - The report is a text file (writeup.md), shown only in Plan. No PDF, charts or list of outputs.
 - Findings have no severity, so there is nothing honest to chart by severity yet.
-- No greeting.
+- Greeting: built 2 Dec (text on the home screen, and spoken after unlock; a switch in the sidebar turns it off).
 
 ## Draft steps
 | # | Step | State |
@@ -37,7 +37,7 @@ Agree one step at a time. Nothing is built until its step is marked AGREED.
 | Planning a check, reading results, the report, follow-up steps | claude-sonnet-5-5 |
 | Work that must stay on this computer | Qwen or Inkling, as now |
 
-Not built yet: the app passes no --model, so it uses the CLI's default.
+BUILT 2 Dec: Claude requests pass --model. Planning, chat answers, web answers and reports use claude-sonnet-5-5; the opening greeting uses claude-haiku-5-5. Small-talk routing beyond the greeting is not built.
 
 ## Step 2: giving a target (AGREED 2 Dec)
 - A URL typed or spoken is recognised and saved as the target (not done today).

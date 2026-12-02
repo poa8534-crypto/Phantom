@@ -178,22 +178,53 @@ class Gate:
 
 
 class Recogniser:
-    def __init__(self) -> None:
-        from faster_whisper import WhisperModel
+    """Speech to text. The model (about half a gigabyte) is loaded when a conversation starts and let go after
+    a few quiet minutes, so waiting for the wake phrase costs almost no memory."""
 
-        self.model = WhisperModel(
-            STT_MODEL,
-            device="cpu",
-            compute_type="int8",
-            cpu_threads=max(2, (os.cpu_count() or 4) // 2),
-            download_root=str(DATA / "whisper"),
-            local_files_only=True,
-        )
+    IDLE_UNLOAD = 300.0
+
+    def __init__(self) -> None:
+        self.model = None
+        self.lock = threading.Lock()
+        self.last_used = time.monotonic()
+        threading.Thread(target=self._reaper, name="stt-reaper", daemon=True).start()
+
+    def _load(self):
+        with self.lock:
+            if self.model is None:
+                from faster_whisper import WhisperModel
+
+                self.model = WhisperModel(
+                    STT_MODEL,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=max(2, (os.cpu_count() or 4) // 2),
+                    download_root=str(DATA / "whisper"),
+                    local_files_only=True,
+                )
+            self.last_used = time.monotonic()
+            return self.model
+
+    def preload(self) -> None:
+        """Start loading in the background; the first words are still being spoken."""
+        self.last_used = time.monotonic()
+        if self.model is None:
+            threading.Thread(target=self._load, name="stt-load", daemon=True).start()
+
+    def _reaper(self) -> None:
+        while True:
+            time.sleep(30)
+            with self.lock:
+                if self.model is not None and time.monotonic() - self.last_used > self.IDLE_UNLOAD:
+                    self.model = None
+                    import gc
+
+                    gc.collect()
 
     def transcribe(self, audio: np.ndarray) -> str:
         if audio.size < RATE * 0.3:
             return ""
-        segments, _ = self.model.transcribe(
+        segments, _ = self._load().transcribe(
             audio,
             language="en",
             beam_size=1,
@@ -916,6 +947,8 @@ class Listener:
         if mode == "wake" and self.wake is None:
             emit(event="error", message="the wake word engine is not installed")  # never fall into talk mode by accident
             return
+        if mode == "talk":
+            self.rec.preload()
         if self.thread and self.thread.is_alive():
             # The microphone is already open: only change what is listened for. No restart, no delay.
             self.set_mode(mode)
@@ -1159,6 +1192,7 @@ class Listener:
                         self.mode = "talk"
                         gate = Gate()
                         self.vad.reset()
+                        self.rec.preload()
                         emit(event="wake", phrase=self.wake.phrase, score=round(score, 2))
                         print(time.strftime("%H:%M:%S") + f" wake heard (score {score:.2f})", file=sys.stderr, flush=True)
                         if self.speaker is not None and CHIME:
@@ -1215,7 +1249,6 @@ def serve() -> None:
     listener = Listener(vad, rec, speaker, wake)
     # The first run of each model is slow. Pay for it now, before "ready", not during the first question.
     try:
-        rec.transcribe(np.zeros(RATE, dtype=np.float32))
         for _ in speaker.engine.synth("Ready."):
             pass
     except Exception as e:  # noqa: BLE001

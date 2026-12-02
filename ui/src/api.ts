@@ -76,6 +76,7 @@ export const api = {
   workspace: () => call<WorkspaceState>('workspace'),
   create: (name: string, category: string, target: string, statement: string) =>
     call<{ state: WorkspaceState; id: string }>('create_challenge', { name, category, target, statement }),
+  greet: (part: string, last: string, first: boolean) => call<{ text: string }>('greet', { part, last, first }),
   archive: (id: string, archived = true) => call<WorkspaceState>('archive_challenge', { id, archived }),
   remove: (id: string) => call<WorkspaceState>('delete_challenge', { id }),
   update: (id: string, patch: Record<string, string>) => call<Challenge>('update_challenge', { id, patch }),

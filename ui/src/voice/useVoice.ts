@@ -87,7 +87,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   // Always listening for the wake phrase. Nothing is recorded or transcribed until it is heard.
   const [alwaysOn, setAlwaysOnState] = useState(() => {
     try {
-      return localStorage.getItem('ctfdeck.alwaysOn') === '1';
+      const saved = localStorage.getItem('ctfdeck.alwaysOn');
+      return saved === null ? true : saved === '1'; // on unless you turned it off
     } catch {
       return false;
     }
@@ -101,6 +102,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   // False from pressing the button until the microphone is actually live: speech before that is lost.
   const [live, setLive] = useState(false);
   const heardSomething = useRef(false);
+  const liveRef = useRef(false);
+  const spokeRef = useRef(false);
 
   const state = useRef(turn);
   const waiting = useRef<Waiting | null>(null);
@@ -284,6 +287,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       const d = dispatchRef.current;
       switch (e.event) {
         case 'vad':
+          if (e.speaking) spokeRef.current = true;
           d({ type: 'vad', speaking: e.speaking, at });
           break;
         case 'source':
@@ -501,6 +505,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   }, [bargeIn, echoCancel, send]);
 
   const stop = useCallback(() => {
+    spokeRef.current = false;
     send({ cmd: 'stop_speaking' });
     // With always-on listening the microphone stays open and goes back to waiting for the wake phrase.
     send({ cmd: alwaysOnRef.current ? 'rearm' : 'stop' });
@@ -510,6 +515,28 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     waiting.current = null;
     level.current = 0;
   }, [level, send]);
+
+  useEffect(() => {
+    liveRef.current = live;
+  }, [live]);
+
+  /** The opening line: say it, then listen a few seconds with no wake phrase. Silence just closes the microphone. */
+  const greet = useCallback(
+    async (text: string) => {
+      if (state.current.voiceOn) return;
+      spokeRef.current = false;
+      await start();
+      for (let i = 0; i < 75 && !liveRef.current && state.current.voiceOn; i++) await new Promise((r) => setTimeout(r, 200));
+      if (!state.current.voiceOn) return;
+      sayNow(text);
+      // About 8 seconds after it has finished talking (its words take a few seconds themselves).
+      const words = text.split(/\s+/).length;
+      setTimeout(() => {
+        if (state.current.voiceOn && !spokeRef.current && state.current.phase !== 'thinking') stop();
+      }, 8000 + words * 450);
+    },
+    [start, sayNow, stop],
+  );
 
   const setAlwaysOn = useCallback(
     async (on: boolean) => {
@@ -585,5 +612,6 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     setEchoCancel,
     start,
     stop,
+    greet,
   };
 }

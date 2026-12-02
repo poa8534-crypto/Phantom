@@ -64,7 +64,14 @@ pub struct Request {
     pub cancel: Arc<AtomicBool>,
     /// Let Claude use its built-in web search (and nothing else). Ignored by local models.
     pub web: bool,
+    /// The Claude model to use. `None` leaves it to the Claude Code login's default.
+    pub model: Option<&'static str>,
 }
+
+/// Greeting, small talk and short notices: the cheap, quick model.
+pub const HAIKU: &str = "claude-haiku-5-5";
+/// Planning, reading results, reports and follow-up steps.
+pub const SONNET: &str = "claude-sonnet-5-5";
 
 fn base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -614,6 +621,7 @@ fn claude_with(program: &str, request: &Request, on_text: &mut dyn FnMut(&str)) 
         // `--foreground` keeps Claude in this process group, so it is stopped with us.
         .args(["--foreground", "600", program, "-p", "--safe-mode", "--tools", tools])
         .args(if request.web { vec!["--allowedTools", "WebSearch"] } else { vec![] })
+        .args(request.model.map_or(vec![], |m| vec!["--model", m]))
         .args(["--strict-mcp-config", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"])
         .args(["--no-session-persistence", "--system-prompt", &request.system])
@@ -710,6 +718,11 @@ mod tests {
         claude_with(script.to_str().unwrap(), &request, &mut |_| {}).unwrap();
         let web = std::fs::read_to_string(&log).unwrap();
         assert!(web.contains("--tools WebSearch --allowedTools WebSearch"), "{web}");
+        // No model named: the login's default. A named one is passed on.
+        assert!(!plain.contains("--model"), "{plain}");
+        request.model = Some(SONNET);
+        claude_with(script.to_str().unwrap(), &request, &mut |_| {}).unwrap();
+        assert!(std::fs::read_to_string(&log).unwrap().contains("--model claude-sonnet-5-5"));
     }
 
     #[test]
@@ -887,6 +900,7 @@ S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
             schema: None,
             cancel,
             web: false,
+            model: None,
         }
     }
 

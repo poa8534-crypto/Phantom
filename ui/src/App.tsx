@@ -6,6 +6,7 @@ import { ExecutionStudio } from './components/ExecutionStudio';
 import type { OpenRequest } from './components/studio/BrowserPane';
 import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
+import { firstToday, launchGreeting, partOfDay } from './greeting';
 import { Sidebar } from './components/Sidebar';
 import { UtilBar, UTIL_WIDTH } from './components/UtilBar';
 import { FlagsFound, RightNow, ThisChallenge } from './components/BarSections';
@@ -332,6 +333,30 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   });
   const voiceOn = voice.voiceOn || (demoVoice?.on ?? false);
   // While you talk with the assistant and this window is not in front, the orb floats at the bottom of the screen.
+  // The opening: once per launch, after the chats have loaded. A switch in the sidebar turns it off.
+  const [greetOn, setGreetOn] = usePersistentFlag('ctfdeck.greet', true);
+  const greeted = useRef(false);
+  const voiceGreet = voice.greet;
+  const lastName = workspace?.challenges.at(-1)?.name ?? '';
+  useEffect(() => {
+    if (!greetOn || greeted.current || !workspace || demoVoice) return;
+    greeted.current = true;
+    const first = firstToday();
+    api
+      .greet(partOfDay(new Date()), lastName, first)
+      .then((r) => r.text)
+      .catch(() => launchGreeting()) // offline or no Claude: the plain line
+      .then((text) => voiceGreet(text));
+  }, [greetOn, workspace, lastName, voiceGreet, demoVoice]);
+  // Esc closes the microphone it opened.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && voice.voiceOn) voice.stop();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [voice]);
+
   useOverlay(voice.voiceOn, { state: voice.orbState, caption: voice.caption, text: voice.heard || undefined, mood: voice.mood });
 
   /** Anything that runs tools: show the terminal, live output and Stop. */
@@ -617,6 +642,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
             onDelete={(id) => retire(id, 'delete')}
             onOpenNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
             onToggleTheme={() => setLight((v) => !v)}
+            greetOn={greetOn}
+            onToggleGreet={() => setGreetOn((v) => !v)}
           />
           <ResizeHandle label="Resize the sidebar" onDrag={(dx) => setSidebarWidth((w) => w + dx)} />
         </>
