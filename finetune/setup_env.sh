@@ -1,6 +1,9 @@
 #!/bin/sh
 # A separate Python environment for training: PyTorch for AMD ROCm plus the usual LoRA libraries.
 set -eu
+# /tmp is a small RAM disk here; the 6 GB PyTorch wheel goes through the real disk.
+mkdir -p "$HOME/.cache/ft-tmp"
+export TMPDIR="$HOME/.cache/ft-tmp" PIP_CACHE_DIR="$HOME/.cache/ft-pip"
 V="$HOME/.local/opt/ft-venv"
 python3 -m venv "$V"
 "$V/bin/pip" install --upgrade pip
