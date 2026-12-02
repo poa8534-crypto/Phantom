@@ -8,7 +8,7 @@ pub mod web;
 
 use deck_core::llm::{Provider, Request};
 use deck_core::store::Challenge;
-use deck_core::{Deck, Result, assistant, flags, kits};
+use deck_core::{Deck, Result, assistant, danger, flags, kits, verify};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -65,6 +65,7 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
                     "createdAt": p.created_at.to_string(),
                     // So the screen can show a calmer look for a command that only reads.
                     "readOnly": p.warning.is_empty() && investigate::read_only(&p.program, &p.args),
+                    "confirm": danger::reason(&p.program, &p.args, &p.script),
                 })
             });
             json!({
@@ -198,6 +199,7 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
                    "script": p.script, "warning": p.warning, "status": p.status, "result": p.result,
                    "hypothesis": p.hypothesis_id, "run": p.run_id,
                    "readOnly": p.script.is_empty() && investigate::read_only(&p.program, &p.args),
+                   "confirm": danger::reason(&p.program, &p.args, &p.script),
                    "createdAt": p.created_at.to_string()})
         })
         .collect();
@@ -214,6 +216,7 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
     };
 
     Ok(json!({
+        "verification": verification(deck, c)?,
         "hypotheses": hypotheses,
         "findings": findings,
         "experiments": experiments,
@@ -246,6 +249,71 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
         "executionHistory": history,
         "updatedAt": "",
     }))
+}
+
+/// What the target card shows.
+fn verification(deck: &Deck, c: &Challenge) -> Result<Value> {
+    let state = verify::state(&deck.store, c, &deck_core::deck::today())?;
+    let record = verify::record(&deck.store, c.id)?.unwrap_or_default();
+    let drift = verify::pending(c, &record);
+    let hosts = if state == verify::State::Verified {
+        record.hosts.lines().map(str::to_string).collect()
+    } else {
+        verify::hosts(c)
+    };
+    Ok(json!({
+        "state": state.name(), "hosts": hosts, "drift": drift, "answer": record.answer,
+        "by": record.by, "until": record.until, "platform": record.platform,
+    }))
+}
+
+/// The words of a command that say where it goes: the program, its arguments and any address in its script.
+pub fn command_words<'a>(program: &'a str, args: &'a [String], script: &'a str) -> Vec<&'a str> {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        // Split on spaces only: the scope check reads a URL inside code itself, and cutting at quotes
+        // would hide `'http://ok.test'@169.254.169.254/`.
+        .chain(script.split_whitespace().filter(|w| w.contains("://")))
+        .collect()
+}
+
+/// The first web address in what you typed or said.
+fn address_in(text: &str) -> Option<&str> {
+    text.split_whitespace().find_map(|word| {
+        let word = word.trim_matches(|c: char| "<>()[]{}\"'`,;!?".contains(c)).trim_end_matches(['.', ':']);
+        let lower = word.to_ascii_lowercase();
+        let web = lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.");
+        (web && deck_core::netguard::target(&if lower.starts_with("www.") { format!("http://{word}") } else { word.to_string() }).is_ok())
+            .then_some(word)
+    })
+}
+
+/// An address in a question to a challenge with no target yet becomes its target. Nothing is sent
+/// anywhere, also not to a model: the reply is this app's own, and asks you on the card. Returns
+/// whether that happened.
+pub fn take_target(deck: &Deck, id: &str, question: &str) -> Result<bool> {
+    let mut c = challenge(deck, id)?;
+    if !c.target.trim().is_empty() {
+        return Ok(false);
+    }
+    let Some(address) = address_in(question) else { return Ok(false) };
+    c.target = if address.to_ascii_lowercase().starts_with("www.") { format!("http://{address}") } else { address.to_string() };
+    if verify::hosts(&c).is_empty() || verify::state(&deck.store, &c, &deck_core::deck::today())? == verify::State::Verified {
+        return Ok(false);
+    }
+    deck.store.update_challenge(&c)?;
+    deck.store.audit(c.id, "phantom", "saved target from your question", &c.target)?;
+    deck.store.add_message(c.id, "student", "phantom", question)?;
+    deck.store.add_message(
+        c.id,
+        "assistant",
+        "phantom",
+        &format!(
+            "I saved {} as the target. Nothing has been sent anywhere. Is it yours, or do you have permission to test it? Answer on the card, then ask me again.",
+            c.target
+        ),
+    )?;
+    Ok(true)
 }
 
 pub fn view_of(deck: &Deck, id: &str) -> Result<Value> {
@@ -406,6 +474,7 @@ pub fn request(
     let c = challenge(deck, id)?;
     let mut request = deck.request(&c, provider, question, image)?;
     request.system.push_str(tools);
+    request.system.push_str(&verify::brief(&deck.store, &c, &deck_core::deck::today())?);
     request.system.push_str(&format!(
         "Commands run in {}, where added files are available by name.\n",
         deck.work_folder(c.id)?.display()
@@ -457,6 +526,13 @@ pub fn record_reply(
     let mut proposal = assistant::proposal(&reply);
     if proposal.as_ref().is_some_and(|p| p.is_ok()) && !has_evidence(deck, &c)? {
         proposal = Some(Err("there is nothing yet to run a command against; add a file or a target first".into()));
+    }
+    if let Some(Ok(p)) = &proposal {
+        let folder = deck.work_folder(c.id)?;
+        let words = command_words(&p.program, &p.args, "");
+        if let Err(why) = verify::check(&deck.store, &c, &words, Some(&folder), &deck_core::deck::today()) {
+            proposal = Some(Err(why));
+        }
     }
     if let Some(Err(why)) = &proposal {
         reply += &format!("\n\n(The suggested command is not offered: {why}.)");

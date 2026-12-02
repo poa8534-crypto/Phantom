@@ -12,8 +12,9 @@ student what to add. Put at most one real command in a block that starts with ``
 with ```, only when it is worth the student's time to read and approve it.
 It is run directly, without a shell: no pipes, redirects, variables, globs or `&&`, and no sudo.
 The student reads and approves every command before it runs.
-Only target the files and hosts of this challenge. No destructive commands, no denial of service,
-no password or flag guessing against a remote server.
+Only target the files and hosts of this challenge. Never denial of service, and no flag guessing
+against a remote server. No password guessing and no destructive commands unless a note below says
+the confirmed target of this CTF allows them.
 Never invent a flag: report one only if it appears in real output.
 Your speaking pace is set by the app: never say you cannot change it. If asked to talk faster or slower,
 say the student can just say \"talk faster\", \"slow down\" or \"normal speed\".";
@@ -78,7 +79,7 @@ impl Proposal {
             return Some("This can delete data or disrupt the system. Be sure it is what you want.");
         }
         if ["hydra", "medusa", "ncrack", "patator"].contains(&name) {
-            return Some("This guesses passwords against a server, which the rules of this app forbid.");
+            return Some("This guesses passwords against a server.");
         }
         let unexpanded = self.args.iter().any(|a| {
             a.contains('*') || a.contains('?') || a.starts_with('~') || a.contains('$')

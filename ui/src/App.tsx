@@ -7,6 +7,9 @@ import type { OpenRequest } from './components/studio/BrowserPane';
 import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
 import { Sidebar } from './components/Sidebar';
+import { UtilBar, UTIL_WIDTH } from './components/UtilBar';
+import { FlagsFound, RightNow, ThisChallenge } from './components/BarSections';
+import { activityLabel, lastLine as newestLine, waitingFor, type Waiting } from './components/barStatus';
 import { TitleBar } from './components/TitleBar';
 import { VoiceStage, type StageTask } from './components/VoiceStage';
 import { useVoice } from './voice/useVoice';
@@ -85,7 +88,6 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   // Whether what runs is a tool, or a longer step such as the agents thinking.
   const [runningTool, setRunningTool] = useState(false);
   const [connected, setConnected] = useState(false);
-  const [scanPulseKey, setScanPulseKey] = useState(0);
 
   const [dragActive, setDragActive] = useState(false);
 
@@ -186,15 +188,16 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     async (action: Promise<Challenge>, done?: string) => {
       try {
         replaceChallengeInState(await action);
-        setScanPulseKey((k) => k + 1);
         if (done) showToast(done);
         return true;
       } catch (e) {
         showToast(String(e));
+        // A refusal can leave something to answer, such as a new address on the target card.
+        reload();
         return false;
       }
     },
-    [replaceChallengeInState, showToast],
+    [replaceChallengeInState, showToast, reload],
   );
 
   const addFileRef = useRef<(path: string) => Promise<void>>(async () => {});
@@ -220,25 +223,6 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     setPendingPrompt('');
     setWorkspace((prev) => (prev ? { ...prev, activeChallengeId: id } : prev));
   };
-
-  /**
-   * The home screen is a blank start, never a silent continuation: typing
-   * there always begins a new challenge, unless you explicitly pick an
-   * existing one from its chooser first. `null` means "a new one, once I
-   * send something"; the chooser is the only way to set it otherwise.
-   */
-  const [homeTargetId, setHomeTargetId] = useState<string | null>(null);
-
-  /** On the home screen, explicitly continuing an existing challenge. */
-  const handlePickOnHome = (id: string) => {
-    setLive('');
-    setPendingPrompt('');
-    setHomeTargetId(id);
-    setWorkspace((prev) => (prev ? { ...prev, activeChallengeId: id } : prev));
-  };
-
-  /** Back to "a new challenge, once I send something", from the home chooser. */
-  const handleResetHome = () => setHomeTargetId(null);
 
   /** A short, readable title for a challenge quick-started from a question. */
   const titleFromPrompt = (prompt: string) => {
@@ -267,7 +251,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
 
   addFileRef.current = async (path: string) => {
     let id: string | null = activeId.current;
-    const fresh = home && !homeTargetId;
+    const fresh = home;
     if (fresh) id = await startChallenge(titleFromPrompt(path.split('/').pop() ?? 'File'), '');
     if (!id) return;
     if (fresh) setHome(false);
@@ -277,8 +261,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   /** Returns false if it failed, so the question can be put back. */
   const handleSendCommand = async (prompt: string, imageBase64?: string, web = false, onStart?: (challengeId: string) => boolean) => {
     if (isBusy || running) return false;
-    let targetId = home && !homeTargetId ? null : (activeChallenge?.id ?? null);
-    if (home && !homeTargetId) {
+    let targetId = home ? null : (activeChallenge?.id ?? null);
+    if (home) {
       // A real new challenge, not whatever happened to be open last: give it
       // a name from the question, and fall back only on a name collision.
       targetId = await startChallenge(titleFromPrompt(prompt), prompt);
@@ -377,14 +361,15 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
 
   const handleResolveApproval = async (
     approvalId: string,
-    decision: 'approved' | 'rejected'
+    decision: 'approved' | 'rejected',
+    confirm?: string
   ) => {
     if (!activeChallenge) return;
     setResolvingApprovalId(approvalId);
     const id = activeChallenge.id;
     try {
       if (decision === 'approved') {
-        await runTool(() => api.decide(id, approvalId, true), 'Command finished', true);
+        await runTool(() => api.decide(id, approvalId, true, confirm), 'Command finished', true);
       } else {
         await apply(api.decide(id, approvalId, false), 'Command rejected');
       }
@@ -497,6 +482,19 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     return () => window.removeEventListener('keydown', key, true);
   }, [home]);
 
+  /** Bring a waiting command's Approve button into view. */
+  const showWaiting = (w: Waiting) => {
+    if (w.where === 'plan') return openStudioTab('investigate');
+    document.querySelector(`[data-approval="${CSS.escape(w.id)}"]`)?.scrollIntoView({ block: 'center' });
+  };
+
+  const onConnectionChange = (state: { current: string | null }) => {
+    if (state.current !== host) {
+      setWorkspace(null);
+      setHost(state.current);
+    }
+  };
+
   if (!workspace || !activeChallenge) {
     return (
       <div className="h-screen w-screen bg-[#030504] text-emerald-300 font-mono text-xs flex items-center justify-center">
@@ -516,6 +514,12 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     );
   }
 
+  const studioShown = studioOpen && !home;
+  // The right bar stays unless the workbench is expanded, or there is no room for chat, workbench and bar.
+  const left = sidebarOpen ? sidebarWidth : 0;
+  const barShown = !studioShown || (!studioMax && windowWidth >= left + 360 + 380 + UTIL_WIDTH);
+  const barWidth = barShown ? UTIL_WIDTH : 0;
+  const maxStudio = Math.max(320, windowWidth - left - 360 - 8 - barWidth);
   // What is going on right now, in words, for the side card.
   const lastLine = (text: string) => text.trim().split('\n').filter(Boolean).pop()?.slice(0, 160);
   const tasks: StageTask[] = [];
@@ -540,15 +544,19 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const working = tasks.length > 0;
   if (isBusy && !working) tasks.push({ id: 'think', label: 'Thinking it through', detail: undefined });
   // Agents and tools at work move the orb to the side. Talking with it fills the screen.
-  const stageMode = working ? 'dock' : voiceOn ? 'takeover' : 'hidden';
+  const stageMode = working ? (voiceOn || !barShown ? 'dock' : 'hidden') : voiceOn ? 'takeover' : 'hidden';
   const stageState: VoiceOrbState = demoVoice?.state ?? (voice.voiceOn ? voice.orbState : orbInfo.state);
   const stageCaption = demoVoice?.caption ?? (voice.voiceOn ? voice.caption : orbInfo.caption) ?? '';
 
   const toggleVoice = () => (voice.voiceOn ? voice.stop() : voice.start());
 
   // The chat keeps at least 360 px where the window allows: the tools panel takes at most what is left.
-  const maxStudio = Math.max(320, windowWidth - (sidebarOpen ? sidebarWidth : 0) - 360 - 8);
-  const studioShown = studioOpen && !home;
+  const newChat = () => {
+    setHome(true);
+    setStudioMax(false);
+    setLive('');
+    setPendingPrompt('');
+  };
   const studioSize = studioMax ? windowWidth - (sidebarOpen ? sidebarWidth + 4 : 0) : Math.min(studioWidth, maxStudio);
 
   return (
@@ -585,20 +593,9 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
             challenges={workspace.challenges}
             activeChallengeId={home ? '' : activeChallenge.id}
             theme={theme}
-            connected={connected}
             width={sidebarWidth}
             onSelectChallenge={handleSelectChallenge}
-            onNewChat={() => {
-              setHome(true);
-              setHomeTargetId(null);
-              setStudioMax(false);
-              setLive('');
-              setPendingPrompt('');
-            }}
             onOpenNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
-            onOpenScreenCapture={() => setShowCaptureModal(true)}
-            onOpenBench={() => api.openBench().catch((e) => showToast(String(e)))}
-            onOpenBackendStatus={() => setShowBackendModal(true)}
             onToggleTheme={() => setLight((v) => !v)}
           />
           <ResizeHandle label="Resize the sidebar" onDrag={(dx) => setSidebarWidth((w) => w + dx)} />
@@ -616,11 +613,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         pendingPrompt={pendingPrompt}
         live={live}
         home={home}
-        homeIsNew={home && !homeTargetId}
-        challenges={workspace.challenges}
-        onSelectChallenge={handlePickOnHome}
-        onResetHome={handleResetHome}
-        onNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
+        onNewChat={newChat}
+        barHidden={!barShown}
         voiceOn={voiceOn}
         onToggleVoice={toggleVoice}
         onOrbState={(state, caption) => setOrbInfo((o) => (o.state === state && o.caption === caption ? o : { state, caption }))}
@@ -634,19 +628,13 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         investigationShown={studioShown && activeTab === 'investigate'}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
         onResolveApproval={handleResolveApproval}
+        onVerifyTarget={(answer) => {
+          if (activeChallenge) apply(api.verifyTarget(activeChallenge.id, answer));
+        }}
         onPickFile={handlePickFile}
         onOpenInBench={(program, args) => api.openBench(program, args).catch((e) => showToast(String(e)))}
         onOpenScreenCapture={() => setShowCaptureModal(true)}
-        onConnectionChange={(state) => {
-          if (state.current !== host) {
-            setWorkspace(null);
-            setHost(state.current);
-          }
-        }}
-        onReplayWebScan={() => {
-          openStudioTab('page');
-          handleFetchUrl(activeChallenge.targetUrl);
-        }}
+        onConnectionChange={onConnectionChange}
       />
       </div>
 
@@ -670,7 +658,6 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
               modelId={modelId}
               isBusy={isBusy}
               isFetching={isFetchingUrl}
-              scanPulseKey={scanPulseKey}
               onSwitchTab={setActiveTab}
               onFetchUrl={handleFetchUrl}
               onWork={work}
@@ -691,6 +678,35 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         </>
       )}
 
+      {barShown && (
+        <UtilBar
+          modelId={modelId}
+          connected={connected}
+          onSelectModel={setModelId}
+          onConnectionChange={onConnectionChange}
+          onCapture={() => setShowCaptureModal(true)}
+          onBench={() => api.openBench().catch((e) => showToast(String(e)))}
+          onBackend={() => setShowBackendModal(true)}
+        >
+          <RightNow
+            label={activityLabel({ thinking: isBusy, running, runningTool, approving: resolvingApprovalId !== null, fetching: isFetchingUrl })}
+            output={running || resolvingApprovalId ? newestLine(live) : ''}
+            // The one being run is no longer waiting.
+            waiting={home ? [] : waitingFor(activeChallenge).filter((w) => w.id !== resolvingApprovalId)}
+            onStop={() => api.stop().catch((e) => showToast(String(e)))}
+            onShow={showWaiting}
+          />
+          {!home && <FlagsFound challenge={activeChallenge} onCopy={handleCopyText} onManage={() => openStudioTab('flags')} />}
+          {!home && (
+            <ThisChallenge
+              challenge={activeChallenge}
+              onEdit={() => setChallengeModalState({ open: true, editMode: true })}
+              onOpenTarget={openLink}
+              onCopy={handleCopyText}
+            />
+          )}
+        </UtilBar>
+      )}
       </div>
 
       <VoiceStage
@@ -709,7 +725,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         onEchoCancel={voice.setEchoCancel}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
         onEndVoice={voice.stop}
-        dockOffsetRight={studioShown && !studioMax ? studioSize + 8 : 0}
+        dockOffsetRight={(studioShown && !studioMax ? studioSize + 8 : 0) + barWidth}
       />
 
       {/* Modals */}

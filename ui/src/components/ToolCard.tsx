@@ -7,7 +7,7 @@ interface ToolCardProps {
   isResolving: boolean;
   /** Output of the tool while it runs. */
   live: string;
-  onResolve: (decision: 'approved' | 'rejected') => void;
+  onResolve: (decision: 'approved' | 'rejected', confirm?: string) => void;
   onOpenInBench: (program: string, args: string) => void;
   onOpenRuns: () => void;
 }
@@ -22,7 +22,9 @@ export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench
   // A command that only reads gets a calmer look: it still needs your yes, but
   // it is not the kind of thing that deserves the same alarm as one that can
   // change, delete or send something.
-  const calm = pending && approval.readOnly === true;
+  const calm = pending && approval.readOnly === true && !approval.confirm;
+  const [typed, setTyped] = useState('');
+  const held = !!approval.confirm && typed.trim().toLowerCase() !== 'confirmed';
   const [open, setOpen] = useState(pending);
 
   const dot = isResolving
@@ -89,13 +91,32 @@ export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench
             </div>
           )}
 
+          {pending && approval.confirm && (
+            <label className="block text-[11.5px] text-red-700 dark:text-red-300">
+              {approval.confirm} Type <span className="font-mono font-semibold">confirmed</span> to run it.
+              <input
+                type="text"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                aria-label="Type confirmed"
+                className="mt-1 block h-8 w-40 px-2.5 rounded-lg font-mono bg-white dark:bg-black/40 border border-red-400/60 text-slate-900 dark:text-slate-100"
+              />
+            </label>
+          )}
+
           <div className="flex items-center gap-2 pt-0.5">
             {pending && (
               <>
                 <button
                   type="button"
-                  disabled={isResolving}
-                  onClick={() => onResolve('approved')}
+                  disabled={isResolving || held}
+                  onClick={() => {
+                    onResolve('approved', typed);
+                    // Typed once, used once.
+                    setTyped('');
+                  }}
                   className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 transition disabled:opacity-50"
                 >
                   {isResolving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
@@ -116,13 +137,16 @@ export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench
                 See the full output
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => onOpenInBench(String(approval.args.program), String(approval.args.line))}
-              className="ml-auto text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
-            >
-              Open in tool bench
-            </button>
+            {/* The bench checks nothing, so a command still waiting for you is not offered there. */}
+            {!pending && (
+              <button
+                type="button"
+                onClick={() => onOpenInBench(String(approval.args.program), String(approval.args.line))}
+                className="ml-auto text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
+              >
+                Open in tool bench
+              </button>
+            )}
           </div>
         </div>
       )}

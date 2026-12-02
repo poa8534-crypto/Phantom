@@ -1,9 +1,7 @@
 import {
   ArrowUp,
   Camera,
-  ChevronDown,
   FileUp,
-  Folder,
   Globe,
   Mic,
   Plus,
@@ -16,16 +14,18 @@ import {
   type AgentModelId,
   type Challenge,
   type StudioTab,
+  type TargetAnswer,
   type ThemeMode,
 } from '../types';
+import { TargetCard } from './TargetCard';
 import { ConnectionMenu } from './ConnectionMenu';
+import { ModelPicker } from './ModelPicker';
 import { api, type RemoteState } from '../api';
 import { AssistantPresence } from './AssistantPresence';
 import { ToolCard } from './ToolCard';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { VoiceOrbState } from '../orb/VoiceOrb';
 import { pieces } from '../browser/links';
-import { useDismiss } from '../useDismiss';
 
 /** Most of a streaming reply kept on screen. The full text is saved by the backend. */
 const DRAFT_LIMIT = 20_000;
@@ -105,24 +105,19 @@ interface ChatCommandPaneProps {
   /** The investigation panel is already in view, so no button to open it. */
   investigationShown: boolean;
   onStop: () => void;
-  onResolveApproval: (approvalId: string, decision: 'approved' | 'rejected') => void;
+  onResolveApproval: (approvalId: string, decision: 'approved' | 'rejected', confirm?: string) => void;
+  onVerifyTarget: (answer: TargetAnswer) => void;
   onPickFile: () => void;
   onOpenInBench: (program: string, args: string) => void;
   onOpenScreenCapture: () => void;
-  onReplayWebScan: () => void;
   onConnectionChange: (state: RemoteState) => void;
   live: string;
   onOpenStudioTab: (tab: StudioTab) => void;
   /** The clean first screen: no conversation yet, nothing else on screen. */
   home: boolean;
-  /** Nothing has been explicitly picked yet: sending a question starts a new
-   * challenge, rather than silently continuing whatever was open last. */
-  homeIsNew: boolean;
-  challenges: Challenge[];
-  onSelectChallenge: (id: string) => void;
-  /** Back to "a new challenge", after having picked an existing one. */
-  onResetHome: () => void;
-  onNewChallenge: () => void;
+  onNewChat: () => void;
+  /** The right bar has no room: its choices of machine and model are shown in the header instead. */
+  barHidden: boolean;
   voiceOn: boolean;
   onToggleVoice: () => void;
   /** Reports what the orb is doing, so the voice stage can mirror it. */
@@ -147,19 +142,16 @@ export function ChatCommandPane({
   investigationShown,
   onStop,
   onResolveApproval,
+  onVerifyTarget,
   onPickFile,
   onOpenInBench,
   onOpenScreenCapture,
-  onReplayWebScan,
   onConnectionChange,
   live,
   onOpenStudioTab,
   home,
-  homeIsNew,
-  challenges,
-  onSelectChallenge,
-  onResetHome,
-  onNewChallenge,
+  onNewChat,
+  barHidden,
   voiceOn,
   onToggleVoice,
   onOrbState,
@@ -214,15 +206,11 @@ export function ChatCommandPane({
   useEffect(() => {
     if (!isBusy) setDraft('');
   }, [isBusy]);
-  const [showModelPopover, setShowModelPopover] = useState(false);
-  const [showChallengePicker, setShowChallengePicker] = useState(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const model = MODELS.find((m) => m.id === modelId)!;
   // Web mode: the question goes to a web search, with nothing else about the challenge. Only Claude can.
   const [webOn, setWebOn] = useState(false);
   const web = webOn && !model.local;
-  const modelRef = useDismiss<HTMLDivElement>(showModelPopover, () => setShowModelPopover(false));
-  const pickerRef = useDismiss<HTMLDivElement>(showChallengePicker, () => setShowChallengePicker(false));
   const elapsed = useElapsed(isBusy);
   const slow = isBusy && !draft && elapsed >= (model.local ? SLOW_LOCAL : SLOW_CLOUD);
 
@@ -308,59 +296,22 @@ export function ChatCommandPane({
   const iconBtn =
     'h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/8 hover:text-slate-800 dark:hover:text-slate-100 transition';
 
-  const modelPicker = (up: boolean) => (
-    <div ref={modelRef} className="relative">
-      <button
-        type="button"
-        onClick={() => setShowModelPopover((v) => !v)}
-        className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-white/12 hover:border-emerald-500/50 text-[11.5px] font-mono text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition whitespace-nowrap"
-      >
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-        <span>
-          {model.name}
-          <span className={up ? '' : '@max-md:hidden'}>{model.local ? ' · local' : ' · cloud'}</span>
-        </span>
-        <ChevronDown className="w-3 h-3 opacity-70" />
-      </button>
-
-      {showModelPopover && (
-        <div data-covers className={`absolute ${up ? 'left-0 bottom-full mb-2' : 'right-0 mt-2'} w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-2 z-40`}>
-          <div className="px-2.5 py-1.5 border-b border-slate-200 dark:border-white/8 mb-1">
-            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Model</div>
-            <div className="text-[11px] text-slate-500">Models only reply with text. You approve every command.</div>
-          </div>
-          <div className="space-y-1">
-            {MODELS.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  onSelectModel(m.id);
-                  setShowModelPopover(false);
-                }}
-                className={`w-full text-left p-2.5 rounded-lg flex items-start justify-between gap-2 transition ${
-                  modelId === m.id
-                    ? 'bg-emerald-500/10 border border-emerald-500/40'
-                    : 'border border-transparent hover:bg-slate-100 dark:hover:bg-white/5'
-                }`}
-              >
-                <div>
-                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">{m.name}</div>
-                  <div className="text-[11px] text-slate-500">{m.detail}</div>
-                </div>
-                <span
-                  className={`text-[10px] font-mono font-semibold shrink-0 ${
-                    m.local ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
-                  }`}
-                >
-                  {m.local ? 'LOCAL' : 'CLOUD'}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
+  const newChat = (
+    <button
+      type="button"
+      onClick={onNewChat}
+      title="New chat"
+      aria-label="New chat"
+      className="h-8 px-2 rounded-lg flex items-center gap-1.5 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/8 whitespace-nowrap shrink-0"
+    >
+      <Plus className="w-4 h-4" /> <span className="@max-lg:hidden">New chat</span>
+    </button>
+  );
+  const machineAndModel = barHidden && (
+    <>
+      <ConnectionMenu onChanged={onConnectionChange} />
+      <ModelPicker modelId={modelId} onSelectModel={onSelectModel} />
+    </>
   );
 
   const composer = (home: boolean) => (
@@ -411,7 +362,6 @@ export function ChatCommandPane({
               <Globe className="w-4 h-4" />
               Web
             </button>
-            {home && <div className="ml-1.5">{modelPicker(true)}</div>}
           </div>
           <div className="flex items-center gap-1.5">
           <button
@@ -455,78 +405,11 @@ export function ChatCommandPane({
   </div>
   );
 
-  const challengePicker = (
-    <div ref={pickerRef} className="relative mx-auto w-full max-w-2xl px-5">
-      <button
-        type="button"
-        onClick={() => setShowChallengePicker((v) => !v)}
-        className={`h-8 px-3 rounded-lg flex items-center gap-2 text-[12.5px] transition ${
-          homeIsNew
-            ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/8'
-            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-white/6'
-        }`}
-      >
-        {homeIsNew ? <Plus className="w-3.5 h-3.5" /> : <Folder className="w-3.5 h-3.5" />}
-        <span className="truncate max-w-[260px]">{homeIsNew ? 'New chat' : activeChallenge.name}</span>
-        {!homeIsNew && <span className="font-mono text-[11px] text-slate-500">{activeChallenge.category}</span>}
-        <ChevronDown className="w-3 h-3 opacity-70" />
-      </button>
-      {showChallengePicker && (
-        <div data-covers className="absolute left-5 bottom-full mb-1 w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-1.5 z-40 max-h-72 overflow-y-auto">
-          {!homeIsNew && (
-            <button
-              type="button"
-              onClick={() => {
-                onResetHome();
-                setShowChallengePicker(false);
-              }}
-              className="w-full text-left px-2.5 py-2 rounded-lg flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 hover:bg-slate-100 dark:hover:bg-white/5"
-            >
-              <Plus className="w-3.5 h-3.5" /> Start a new chat
-            </button>
-          )}
-          <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-slate-400">
-            Or continue
-          </div>
-          {challenges.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => {
-                onSelectChallenge(c.id);
-                setShowChallengePicker(false);
-              }}
-              className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 transition ${
-                !homeIsNew && c.id === activeChallenge.id ? 'bg-emerald-500/10' : 'hover:bg-slate-100 dark:hover:bg-white/5'
-              }`}
-            >
-              <span className="min-w-0">
-                <span className="block text-xs font-medium text-slate-900 dark:text-slate-100 truncate">{c.name}</span>
-                <span className="block text-[10.5px] font-mono text-slate-500">{c.category}</span>
-              </span>
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => {
-              setShowChallengePicker(false);
-              onNewChallenge();
-            }}
-            className="w-full text-left px-2.5 py-2 rounded-lg flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5"
-          >
-            <Plus className="w-3.5 h-3.5" /> New challenge, with details
-          </button>
-        </div>
-      )}
-    </div>
-  );
-
   if (home) {
     return (
       <section className="relative flex-1 min-w-[300px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
-        <div className="absolute top-2 right-3 z-20">
-          <ConnectionMenu onChanged={onConnectionChange} />
-        </div>
+        <div className="absolute top-2 left-3 z-20">{newChat}</div>
+        <div className="absolute top-2 right-3 z-20 flex items-center gap-2">{machineAndModel}</div>
         <div className="flex-1 min-h-0 flex items-center justify-center px-6 pb-6">
           <ErrorBoundary quiet label="orb">
             <AssistantPresence
@@ -536,14 +419,12 @@ export function ChatCommandPane({
               level={orbLevel}
               theme={theme}
               variant="hero"
-              size={190}
+              // The centrepiece: as large as the window allows.
+              size={Math.round(Math.max(190, Math.min(330, window.innerHeight * 0.38)))}
             />
           </ErrorBoundary>
         </div>
-        <div className="shrink-0 space-y-1">
-          {challengePicker}
-          {composer(true)}
-        </div>
+        <div className="shrink-0">{composer(true)}</div>
       </section>
     );
   }
@@ -552,6 +433,8 @@ export function ChatCommandPane({
     <section className="relative flex-1 min-w-[300px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
       {/* Header */}
       <header className="@container relative z-20 h-[52px] shrink-0 px-3 border-b border-slate-200 dark:border-white/8 flex items-center gap-2">
+        {newChat}
+        <span aria-hidden className="h-4 w-px bg-slate-200 dark:bg-white/10 shrink-0" />
         <div className="min-w-0 flex items-center gap-2">
           <span className="text-[13.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">
             {activeChallenge.name}
@@ -570,17 +453,20 @@ export function ChatCommandPane({
           </button>
         </div>
 
-        <div className="ml-auto flex items-center gap-2 shrink-0">
-          <ConnectionMenu onChanged={onConnectionChange} />
-
-          {modelPicker(false)}
-        </div>
+        <div className="ml-auto flex items-center gap-2 shrink-0">{machineAndModel}</div>
       </header>
 
       {!empty && !orbElsewhere && (
         <ErrorBoundary quiet label="orb">
           <AssistantPresence state={orbState} caption={orbCaption} level={orbLevel} theme={theme} />
         </ErrorBoundary>
+      )}
+
+      {/* The home screen is no challenge yet, so it has nothing to ask about. */}
+      {!home && (
+        <div className="px-5 pt-2 shrink-0 empty:hidden">
+          <TargetCard challenge={activeChallenge} busy={isBusy || resolvingApprovalId !== null} onAnswer={onVerifyTarget} />
+        </div>
       )}
 
       {/* Conversation */}
@@ -601,7 +487,7 @@ export function ChatCommandPane({
                         onClick={() => onOpenStudioTab('investigate')}
                         className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12.5px] font-medium"
                       >
-                        Open the investigation panel
+                        Open the plan
                       </button>
                     )}
                   </>
@@ -619,7 +505,7 @@ export function ChatCommandPane({
           {activeChallenge.messages.map((msg) => {
             const mine = msg.role === 'operator';
             return (
-              <div key={msg.id} className={mine ? 'flex justify-end' : 'space-y-2.5'}>
+              <div key={msg.id} data-approval={msg.approval?.id} className={mine ? 'flex justify-end' : 'space-y-2.5'}>
                 {mine ? (
                   <div className="max-w-[85%] rounded-2xl rounded-br-md px-3.5 py-2 bg-emerald-600/15 dark:bg-emerald-500/12 border border-emerald-500/25 text-[13.5px] leading-relaxed text-slate-900 dark:text-slate-50 whitespace-pre-wrap [overflow-wrap:anywhere]">
                     <MessageBody text={msg.text} onOpenLink={onOpenLink} />
@@ -654,7 +540,7 @@ export function ChatCommandPane({
                         approval={msg.approval}
                         isResolving={resolvingApprovalId === msg.approval.id}
                         live={live}
-                        onResolve={(decision) => onResolveApproval(msg.approval!.id, decision)}
+                        onResolve={(decision, confirm) => onResolveApproval(msg.approval!.id, decision, confirm)}
                         onOpenInBench={onOpenInBench}
                         onOpenRuns={() => onOpenStudioTab('terminal')}
                       />

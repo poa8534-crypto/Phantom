@@ -2,7 +2,7 @@
 
 use crate::{Emit, Service, lock, text};
 use deck_bridge::investigate::{self, Applied, Role};
-use deck_core::Result;
+use deck_core::{Result, danger};
 use deck_core::llm::Provider;
 use deck_core::store::Challenge;
 use serde_json::{Value, json};
@@ -166,6 +166,23 @@ impl Service {
         let number: i64 = text(args, "approval")?.parse()?;
         let approve = args["approve"].as_bool().ok_or("missing `approve`")?;
         self.stop.store(false, Ordering::SeqCst);
+        // Checked before the card is marked, so a refusal leaves it waiting for you.
+        if approve {
+            let deck = lock(&self.deck);
+            let c = deck_bridge::challenge(&deck, id)?;
+            let p = deck.store.proposals(c.id)?.into_iter().find(|p| p.id == number).ok_or("no such command")?;
+            if let Some(why) = danger::reason(&p.program, &p.args, &p.script)
+                && !danger::confirmed(args["confirm"].as_str().unwrap_or(""))
+            {
+                return Err(format!("{why} Type the word confirmed to run it.").into());
+            }
+            let isolated = args["isolated"].as_bool().unwrap_or(p.program.starts_with("./") || !p.script.is_empty());
+            if !isolated {
+                let folder = deck.work_folder(c.id)?;
+                let words = deck_bridge::command_words(&p.program, &p.args, &p.script);
+                deck_core::verify::check(&deck.store, &c, &words, Some(&folder), &deck_core::deck::today())?;
+            }
+        }
         self.mark(id, number, if approve { "approved" } else { "rejected" })?;
         if approve {
             let default = {
@@ -196,6 +213,7 @@ impl Service {
                 .proposals(c.id)?
                 .into_iter()
                 .filter(|p| p.status == "pending" && p.script.is_empty() && investigate::read_only(&p.program, &p.args))
+                .filter(|p| danger::reason(&p.program, &p.args, &p.script).is_none())
                 .map(|p| p.id)
                 .collect()
         };
@@ -236,13 +254,28 @@ impl Service {
                 let deck = lock(&self.deck);
                 let c = deck_bridge::challenge(&deck, id)?;
                 let waiting: Vec<i64> =
-                    deck.store.proposals(c.id)?.into_iter().filter(|p| p.status == "pending" && p.message_id == 0).map(|p| p.id).collect();
+                    deck.store
+                        .proposals(c.id)?
+                        .into_iter()
+                        .filter(|p| p.status == "pending" && p.message_id == 0)
+                        // These wait for you to type the word; nothing runs them unattended.
+                        .filter(|p| danger::reason(&p.program, &p.args, &p.script).is_none())
+                        .map(|p| p.id)
+                        .collect();
                 (waiting, !deck.store.flags(c.id)?.is_empty())
             };
             if found {
                 break "a possible flag was found; check it";
             }
             if waiting.is_empty() {
+                let held = lock(&self.deck)
+                    .store
+                    .proposals(id.parse()?)?
+                    .iter()
+                    .any(|p| p.status == "pending" && p.message_id == 0 && danger::reason(&p.program, &p.args, &p.script).is_some());
+                if held {
+                    break "a step waits for you to type confirmed";
+                }
                 break "the agents had no new step";
             }
             for number in waiting {

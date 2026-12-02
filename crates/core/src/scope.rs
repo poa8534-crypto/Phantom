@@ -45,7 +45,7 @@ fn odd(c: char) -> bool {
 
 /// Host names and addresses named anywhere in one word of a command. An error means the word hides
 /// where it goes (odd characters before `@`, a non-standard numeric address).
-fn hosts_in(word: &str) -> Result<Vec<String>, String> {
+pub(crate) fn hosts_in(word: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     for (at, _) in word.match_indices("://") {
         // A word that is a URL from its first character is read exactly as curl reads it: the host
@@ -114,7 +114,7 @@ fn looks_like_host(text: &str) -> bool {
     const FILES: &[&str] = &["bin", "txt", "png", "jpg", "jpeg", "gif", "pdf", "zip", "gz", "tar", "pcap", "pcapng",
         "py", "sh", "c", "h", "js", "json", "xml", "html", "php", "log", "elf", "exe", "dll", "so", "img", "raw",
         "dat", "db", "sqlite", "key", "pem", "enc", "out", "o", "wav", "mp3", "mp4", "apk", "jar", "class",
-        "md", "csv", "yaml", "yml", "toml", "conf", "cfg", "bak", "old", "7z", "rar", "iso", "dmp", "vmem", "lst"];
+        "nmap", "gnmap", "md", "csv", "yaml", "yml", "toml", "conf", "cfg", "bak", "old", "7z", "rar", "iso", "dmp", "vmem", "lst"];
     let Some((name, ending)) = text.rsplit_once('.') else { return false };
     !name.is_empty()
         && !text.starts_with(['.', '-'])
@@ -166,7 +166,7 @@ fn explicit(ip: IpAddr, rules: &[String]) -> bool {
     })
 }
 
-fn allowed(host: &str, rules: &[String]) -> bool {
+pub(crate) fn allowed(host: &str, rules: &[String]) -> bool {
     let Ok(parsed) = netguard::parse_host(host) else { return false };
     if netguard::internal_host(&parsed).is_some() {
         return match parsed {

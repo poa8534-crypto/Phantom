@@ -58,7 +58,7 @@ export function AssistantPresence({
     return (
       <div className="flex flex-col items-center text-center gap-3 pt-10 pb-2">
         {orb(size ?? 150)}
-        <div className="text-[15px] font-semibold text-slate-800 dark:text-slate-100">
+        <div className={`${(size ?? 150) > 180 ? 'text-[24px]' : 'text-[15px]'} font-semibold text-slate-800 dark:text-slate-100`}>
           {caption ?? CAPTION[state]}
         </div>
         {children}

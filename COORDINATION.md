@@ -292,3 +292,14 @@ Add at the bottom: time, who, what. Mark requests with **REQUEST** and answer th
   `desktop/src/edges.rs`; use `get_window("main")`, not `get_webview_window("main")`. Anything floating over
   the right panel needs `data-covers`, or the page is drawn over it. `LiveFrameTab.tsx` is now unused. The
   earlier CSP loosening in `desktop/tauri.conf.json` (frame-src and remote img-src) was removed with the user's OK.
+- (2 Dec, evening) Proposal 1 (verified target gate) built on `right-panel-browser`. **Database: migration 4 is taken** (`verifications` table in `store.rs`); a build with it upgrades the
+  database, and older builds then refuse to open it. Files: new `crates/core/src/{verify,danger}.rs`,
+  `ui/src/components/TargetCard.tsx`; edited `crates/core/src/{store,lib,scope,offline,assistant}.rs`,
+  `crates/bridge/src/{lib,investigate}.rs`, `crates/service/src/{lib,agents}.rs`, `ui/src/{App.tsx,api.ts,types.ts}`,
+  `ui/src/orb/app-demo.tsx`, `ui/src/components/{ChatCommandPane,ToolCard}.tsx`,
+  `ui/src/components/studio/{BrowserPane,InvestigationTab}.tsx`. Some of those `ui/` files already held another
+  session's uncommitted work.
+- (2 Dec, evening) At the user's request: data backed up to `~/ctfdeck-backups/2026-12-02-before-gate`; the agent may now
+  propose password guessing and destructive commands on confirmed CTF targets (prompt lines in `assistant.rs`,
+  `investigate.rs`, `verify.rs`; typed `confirmed` unchanged). Everything on `right-panel-browser` is being committed and
+  pushed to `main`, and the real app rebuilt.

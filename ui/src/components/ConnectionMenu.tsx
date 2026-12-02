@@ -1,6 +1,7 @@
 import { ChevronDown, Laptop, Server, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, type RemoteState } from '../api';
+import { useDismiss } from '../useDismiss';
 
 const field =
   'w-full h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-[#030504] border border-slate-300 dark:border-white/10 text-xs text-slate-900 dark:text-slate-100';
@@ -16,6 +17,7 @@ export function ConnectionMenu({ onChanged }: { onChanged: (state: RemoteState) 
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
+  const menu = useDismiss<HTMLDivElement>(open, () => setOpen(false));
 
   const update = (next: RemoteState) => {
     setState(next);
@@ -44,7 +46,7 @@ export function ConnectionMenu({ onChanged }: { onChanged: (state: RemoteState) 
   const current = state?.hosts.find((h) => h.address === state.current);
 
   return (
-    <div className="relative shrink-0">
+    <div ref={menu} className="relative shrink-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

@@ -1,8 +1,9 @@
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, ScanSearch, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { browser, type PageState } from '../../browser/client';
 import { covered } from '../../browser/cover';
 import type { Challenge } from '../../types';
+import { InspectDrawer } from './InspectDrawer';
 
 /** An address asked for from outside the panel. `n` makes asking for the same one twice count. */
 export interface OpenRequest {
@@ -20,10 +21,13 @@ interface Props {
   challenge: Challenge;
   request: OpenRequest | null;
   onToast: (message: string) => void;
+  fetching: boolean;
+  onInspect: (url: string) => void;
 }
 
 /** A real browser. The box below is only a place holder: the page is drawn over it by the app. */
-export function BrowserPane({ challenge, request, onToast }: Props) {
+export function BrowserPane({ challenge, request, onToast, fetching, onInspect }: Props) {
+  const [inspecting, setInspecting] = useState(false);
   const holder = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState<PageState>({ url: '', title: '', loading: false, back: false, forward: false });
   const [address, setAddress] = useState('');
@@ -62,7 +66,9 @@ export function BrowserPane({ challenge, request, onToast }: Props) {
         const other = pageOf !== challenge.id;
         // Another challenge's page never stays up under this one's name.
         // A target such as `nc host 1337` is not a web page.
-        const site = /\s/.test(challenge.targetUrl.trim()) ? '' : challenge.targetUrl;
+        // Nor is a target you have not confirmed loaded by itself.
+        const open = ['verified', 'no-target', undefined].includes(challenge.verification?.state);
+        const site = !open || /\s/.test(challenge.targetUrl.trim()) ? '' : challenge.targetUrl;
         const target = asked?.url ?? (other || !state ? site || (state && other ? 'about:blank' : '') : '');
         pageOf = challenge.id;
         if (target) go(target);
@@ -182,6 +188,16 @@ export function BrowserPane({ challenge, request, onToast }: Props) {
         )}
         <button
           type="button"
+          className={`${icon} ${inspecting ? 'bg-slate-200/80 dark:bg-white/10 text-emerald-600 dark:text-emerald-300' : ''}`}
+          aria-pressed={inspecting}
+          title="Inspect: headers, forms, comments, links"
+          aria-label="Inspect"
+          onClick={() => setInspecting((v) => !v)}
+        >
+          <ScanSearch className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
           className={icon}
           disabled={blank(page.url)}
           title="Open outside, in your own browser"
@@ -199,6 +215,17 @@ export function BrowserPane({ challenge, request, onToast }: Props) {
             ? 'The page is hidden while something is over it.'
             : ''}
       </div>
+      {/* Below the page, not over it: the page is a native view and just gets shorter. */}
+      {inspecting && (
+        <InspectDrawer
+          challenge={challenge}
+          address={blank(page.url) ? (/^https?:\/\/\S+$/i.test(challenge.targetUrl) ? challenge.targetUrl : '') : page.url}
+          fetching={fetching}
+          onInspect={onInspect}
+          onOpen={go}
+          onClose={() => setInspecting(false)}
+        />
+      )}
     </div>
   );
 }

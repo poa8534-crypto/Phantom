@@ -149,6 +149,12 @@ impl Service {
         let mut job = {
             let deck = lock(&self.deck);
             let c = bridge::challenge(&deck, id)?;
+            // An isolated run has no network, so there is no target to confirm.
+            if !isolated {
+                let folder = deck.work_folder(c.id)?;
+                let words = bridge::command_words(program, args, "");
+                deck_core::verify::check(&deck.store, &c, &words, Some(&folder), &deck_core::deck::today())?;
+            }
             deck.execute_with(&c, program, args, false, isolated, || {})?
         };
         let started = Instant::now();
@@ -182,6 +188,13 @@ impl Service {
                     Some(l) => format!("Run {} was stopped after {} s: too slow, make it do less.{found}", done.run, l.as_secs()),
                     None => format!("Run {} finished with exit code {code}.{found}", done.run),
                 };
+                if !isolated {
+                    let deck = lock(&self.deck);
+                    let c = bridge::challenge(&deck, id)?;
+                    if let Some(run) = deck.store.runs(c.id, 1)?.first() {
+                        deck_core::verify::watch_output(&deck.store, &c, &run.preview, &deck_core::deck::today())?;
+                    }
+                }
                 return Ok((done.run, message));
             }
             if new.is_empty() {
@@ -202,6 +215,10 @@ impl Service {
         self.stop.store(false, Ordering::SeqCst);
         let tools = bridge::tool_list();
         let web = args["web"] == true;
+        // A new address is asked about before anything is sent, to the site or to a model.
+        if !web && bridge::take_target(&lock(&self.deck), id, prompt)? {
+            return self.view(id);
+        }
         if web && provider != Provider::Claude {
             return Err("web search needs Claude".into());
         }
@@ -390,7 +407,12 @@ impl Service {
     /// The outbound guard for a request Phantom sends itself: scope, then a lookup whose every address
     /// is checked. Returns where curl must connect.
     fn outbound(&self, id: &str, url: &str) -> Result<Option<deck_core::netguard::Pin>> {
-        let c = bridge::challenge(&lock(&self.deck), id)?;
+        let c = {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            deck_core::verify::check(&deck.store, &c, &["request", url.trim()], None, &deck_core::deck::today())?;
+            c
+        };
         Ok(deck_core::scope::check_and_pin(&c, url, &deck_core::deck::today(), &deck_core::netguard::system_resolver)?)
     }
 
@@ -461,6 +483,28 @@ impl Service {
             "update_challenge" => {
                 let id = text(args, "id")?;
                 bridge::update(&lock(&self.deck), id, &args["patch"])?;
+                self.view(id)
+            }
+            // Your answer on the target card. Only a click sends this; no model or voice path does.
+            "verify_target" => {
+                let id = text(args, "id")?;
+                {
+                    let deck = lock(&self.deck);
+                    let c = bridge::challenge(&deck, id)?;
+                    let field = |key: &str| args[key].as_str().unwrap_or("");
+                    deck_core::verify::answer(
+                        &deck.store,
+                        c.id,
+                        &deck_core::verify::Answer {
+                            answer: text(args, "answer")?,
+                            by: field("by"),
+                            until: field("until"),
+                            platform: field("platform"),
+                            isolated: args["isolated"] == true,
+                        },
+                        &deck_core::deck::today(),
+                    )?;
+                }
                 self.view(id)
             }
             "ask" => self.ask(args, emit),
@@ -623,6 +667,91 @@ mod tests {
         // A local model never searches.
         let local = json!({"id": id, "model": "qwen", "prompt": "latest rust version", "web": true});
         assert!(service.call("ask", &local, true, &quiet).unwrap_err().to_string().contains("needs Claude"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The gate as the window uses it: the card, the typed word, and the hosts that were confirmed.
+    #[test]
+    fn nothing_touches_a_target_or_runs_a_dangerous_command_without_you() {
+        let root = std::env::temp_dir().join(format!("deck-gate-{}", std::process::id()));
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open_unlocked(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        let call = |command: &str, args: Value| service.call(command, &args, true, &quiet);
+        let made = call("create_challenge", json!({"name": "g", "category": "web", "target": "", "statement": "s"})).unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+
+        // An address in a question is saved and asked about; no model is called (none exists here).
+        let view = call("ask", json!({"id": id, "model": "claude", "prompt": "check http://127.0.0.1:9/ please"})).unwrap();
+        assert_eq!(view["targetUrl"], "http://127.0.0.1:9/");
+        assert_eq!(view["verification"]["state"], "needed");
+        assert!(view["messages"][1]["text"].as_str().unwrap().contains("Nothing has been sent"));
+
+        let refused = call("run", json!({"id": id, "line": "curl -sS http://127.0.0.1:9/"})).unwrap_err().to_string();
+        assert!(refused.contains("not confirmed"), "{refused}");
+        let refused = call("fetch_url", json!({"id": id, "url": "http://127.0.0.1:9/file"})).unwrap_err().to_string();
+        assert!(refused.contains("not confirmed"), "an address ending in a tool's name slipped past: {refused}");
+
+        assert_eq!(call("verify_target", json!({"id": id, "answer": "lab"})).unwrap()["verification"]["state"], "verified");
+
+        // A dangerous suggestion waits for the typed word, on a harmless stand-in here.
+        {
+            let deck = lock(&service.deck);
+            bridge::record_reply(&deck, &id, Provider::Claude, "q", "```run\nrm -f nothing-here\n```").unwrap();
+        }
+        let view = service.view(&id).unwrap();
+        let card = view["messages"].as_array().unwrap().iter().rev().find(|m| !m["approval"].is_null()).unwrap()["approval"].clone();
+        assert!(card["confirm"].is_string(), "{card}");
+        let number = card["id"].as_str().unwrap().to_string();
+        for typed in [Value::Null, json!("yes"), json!("")] {
+            let error = call("decide", json!({"id": id, "approval": number, "approve": true, "confirm": typed})).unwrap_err().to_string();
+            assert!(error.contains("confirmed"), "{error}");
+        }
+        let after = service.view(&id).unwrap();
+        assert!(after["messages"].to_string().contains("pending"), "a refused approval must leave the card waiting");
+        call("decide", json!({"id": id, "approval": number, "approve": true, "confirm": "confirmed"})).unwrap();
+
+        // A host that was not confirmed is never offered, and the card asks about it.
+        {
+            let deck = lock(&service.deck);
+            bridge::record_reply(&deck, &id, Provider::Claude, "q", "```run\ncurl http://elsewhere.example/\n```").unwrap();
+        }
+        let view = service.view(&id).unwrap();
+        assert_eq!(view["verification"]["drift"], "elsewhere.example");
+        assert!(view["messages"].as_array().unwrap().last().unwrap()["approval"].is_null());
+
+        // Editing the target voids the confirmation.
+        call("update_challenge", json!({"id": id, "patch": {"targetUrl": "http://127.0.0.1:10/"}})).unwrap();
+        assert_eq!(service.view(&id).unwrap()["verification"]["state"], "needed");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The Request tab follows redirects itself, so a new host stops it before anything is sent there.
+    #[test]
+    fn a_redirect_off_the_confirmed_host_stops_before_it_is_followed() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://elsewhere.example/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let root = std::env::temp_dir().join(format!("deck-hop-{}", std::process::id()));
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open_unlocked(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        let call = |command: &str, args: Value| service.call(command, &args, true, &quiet);
+        let made = call("create_challenge", json!({"name": "h", "category": "web", "target": address, "statement": "s"})).unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+        call("verify_target", json!({"id": id, "answer": "lab"})).unwrap();
+        let send = json!({"id": id, "method": "GET", "url": address, "headers": "", "body": "", "follow": true, "insecure": false});
+        let error = call("web_send", send).unwrap_err().to_string();
+        assert!(error.contains("elsewhere.example"), "{error}");
+        assert_eq!(service.view(&id).unwrap()["verification"]["drift"], "elsewhere.example");
         std::fs::remove_dir_all(root).unwrap();
     }
 

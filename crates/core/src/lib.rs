@@ -2,6 +2,7 @@
 
 pub mod assistant;
 pub mod cache;
+pub mod danger;
 pub mod deck;
 pub mod flags;
 pub mod hostfw;
@@ -19,6 +20,7 @@ pub mod sandbox;
 pub mod scope;
 pub mod screen;
 pub mod store;
+pub mod verify;
 
 pub use deck::Deck;
 pub use registry::{Registry, Tool};

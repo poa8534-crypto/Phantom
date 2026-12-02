@@ -134,6 +134,18 @@ CREATE TABLE audit (
 CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'the audit log cannot be changed'); END;
 CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'the audit log cannot be changed'); END;
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+", "
+CREATE TABLE verifications (
+    challenge_id INTEGER PRIMARY KEY,
+    answer TEXT NOT NULL DEFAULT '',
+    by_whom TEXT NOT NULL DEFAULT '',
+    until TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL DEFAULT '',
+    hosts TEXT NOT NULL DEFAULT '',
+    drift TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
 "];
 
 #[derive(Debug, Clone, PartialEq)]

@@ -182,9 +182,9 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
 
       <div className={card}>
         <div className={title}>Next experiments</div>
-        {waiting.length === 0 && <div className={faint}>Nothing waiting. Press the button above, or run your own command in the Runs tab.</div>}
+        {waiting.length === 0 && <div className={faint}>Nothing waiting. Press the button above, or run your own command in Terminal.</div>}
         {waiting.map((e) => (
-          <Step key={e.id} step={e} busy={busy} onDecide={(approve, isolated) => onWork(() => api.decideStep(id, e.id, approve, isolated), approve ? 'Step finished' : 'Rejected')} />
+          <Step key={e.id} step={e} busy={busy} onDecide={(approve, isolated, confirm) => onWork(() => api.decideStep(id, e.id, approve, isolated, confirm), approve ? 'Step finished' : 'Rejected')} />
         ))}
       </div>
 
@@ -285,8 +285,9 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
   );
 }
 
-function Step({ step, busy, onDecide }: { step: Experiment; busy: boolean; onDecide: (approve: boolean, isolated: boolean) => void }) {
+function Step({ step, busy, onDecide }: { step: Experiment; busy: boolean; onDecide: (approve: boolean, isolated: boolean, confirm?: string) => void }) {
   const [isolated, setIsolated] = useState(step.script !== '' || step.command.startsWith('./') || step.command.startsWith("'./"));
+  const [typed, setTyped] = useState('');
   return (
     <div className="rounded-xl border border-red-500/40 p-2.5 space-y-1.5">
       {step.purpose && <div>{step.purpose}{step.hypothesis ? ` (tests H${step.hypothesis})` : ''}</div>}
@@ -294,8 +295,29 @@ function Step({ step, busy, onDecide }: { step: Experiment; busy: boolean; onDec
       {step.script && <pre className={`${code} max-h-56 overflow-auto`}>{step.script}</pre>}
       {step.expect && <div className={faint}>Expect: {step.expect}</div>}
       {step.warning && <div className="text-[11px] text-amber-600 dark:text-amber-300">{step.warning}</div>}
+      {step.confirm && <div className="text-[11px] text-red-600 dark:text-red-300">{step.confirm} Type confirmed to run it.</div>}
       <div className="flex items-center gap-2">
-        <button type="button" className={primary} disabled={busy} onClick={() => onDecide(true, isolated)}>Approve &amp; run</button>
+        {step.confirm && (
+          <input
+            className={`${field} w-32 font-mono`}
+            placeholder="type confirmed"
+            aria-label="Type confirmed"
+            title={step.confirm}
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+          />
+        )}
+        <button
+          type="button"
+          className={primary}
+          disabled={busy || (!!step.confirm && typed.trim().toLowerCase() !== 'confirmed')}
+          onClick={() => {
+            onDecide(true, isolated, typed);
+            setTyped('');
+          }}
+        >
+          Approve &amp; run
+        </button>
         <button type="button" className={button} disabled={busy} onClick={() => onDecide(false, false)}>Reject</button>
         <label className="flex items-center gap-1.5 ml-auto">
           <input type="checkbox" checked={isolated} onChange={(e) => setIsolated(e.target.checked)} />

@@ -79,6 +79,10 @@ Inkling's temperature guard stops every `llama-server`, including ones started e
 4. Screenshots are taken only on request, previewed, and confirmed before sending.
 5. The capture helper runs without network access and exposes no mouse or keyboard control.
 
+6. No command or request Phantom starts may name a host you have not confirmed on the target card (`verify.rs`).
+   Password guessing, denial of service and destructive commands also need `confirmed` typed (`danger.rs`).
+   Both read words from a list of known cases. The Terminal tab and the tool bench are yours and check neither.
+
 ## Third-party code (`third_party/`, not in git)
 
 | Folder | Reviewed commit | Use |

@@ -300,7 +300,8 @@ fn task(role: Role, c: &Challenge) -> String {
                  `command` is one command run without a shell: no pipes, redirects, variables, globs, && or sudo. \
                  For a Python script put the whole program in `script` and leave `command` empty. \
                  `purpose` says why, `expect` says what result would support or reject the hypothesis. \
-                 Never repeat something already tried. No destructive or denial-of-service actions.\n\
+                 Never repeat something already tried. No denial-of-service actions, and no password guessing or destructive actions unless a note \
+                 below says the confirmed target of this CTF allows them.\n\
                  As soon as a hypothesis, finding or output shows how something is encoded (XOR, base64, hex, \
                  rotation, a key byte, reversed or compressed data), the next step is a short Python script that \
                  undoes it and prints the result, not more disassembly or `strings`. Use only the standard library \
@@ -344,6 +345,10 @@ pub fn request(deck: &Deck, c: &Challenge, role: Role, provider: Provider) -> Re
         _ => None,
     }
     .unwrap_or_default();
+    let mut system = system;
+    if role == Role::Operator {
+        system += &deck_core::verify::brief(&deck.store, c, &deck_core::deck::today())?;
+    }
     // `shorten` adds a short note where it cuts, so leave room for that too.
     let mut prompt = state_text(deck, c, provider.context_budget().min(60_000) - guide.len() - 64)?;
     prompt += &guide;
@@ -503,12 +508,11 @@ fn experiment(
     if repeated {
         return Ok(Err(format!("already proposed before: {}", shorten(&proposal.command(), 100))));
     }
-    let words: Vec<&str> = std::iter::once(proposal.program.as_str())
-        .chain(proposal.args.iter().map(String::as_str))
-        // Split on spaces only: the scope check reads a URL inside code itself, and cutting at quotes
-        // would hide `'http://ok.test'@169.254.169.254/`.
-        .chain(script.split_whitespace().filter(|w| w.contains("://")))
-        .collect();
+    let words = crate::command_words(&proposal.program, &proposal.args, script);
+    let folder = deck.work_folder(c.id)?;
+    if let Err(why) = deck_core::verify::check(&deck.store, c, &words, Some(&folder), &deck_core::deck::today()) {
+        return Ok(Err(why));
+    }
     if let Err(why) = deck_core::scope::check(c, &words, &deck_core::deck::today()) {
         return Ok(Err(why));
     }

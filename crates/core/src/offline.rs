@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 /// Tools that read files and never need the network.
-const FILE_TOOLS: &[&str] = &[
+pub(crate) const FILE_TOOLS: &[&str] = &[
     "file", "strings", "exiftool", "binwalk", "foremost", "mmls", "fls", "icat", "fsstat", "bulk_extractor",
     "objdump", "readelf", "nm", "xxd", "hexdump", "od", "steghide", "stegseek", "zsteg", "pngcheck",
     "checksec", "capinfos", "ROPgadget", "john", "hashcat", "hashid", "jq", "base64", "sha256sum", "md5sum",

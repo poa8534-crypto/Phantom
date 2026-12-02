@@ -13,6 +13,12 @@ export function BackendStatusModal({ open, onClose }: { open: boolean; onClose: 
   useEffect(() => {
     if (open) refresh();
   }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [open, onClose]);
   if (!open) return null;
 
   return (

@@ -93,6 +93,7 @@ function simWorker(command: any) {
 function challenge(id: string, name: string, category: string, extra: Partial<Challenge> = {}): Challenge {
   return {
     hypotheses: [], findings: [], experiments: [], questions: [], timeline: [], kind: 'ctf', scope: '',
+    verification: { state: 'no-target', hosts: [], drift: '', answer: '', by: '', until: '', platform: '' },
     authorisedBy: '', authorisedUntil: '', mode: 'assisted', flagFormat: 'flag{...}', tags: '', localOnly: false,
     id, shortCode: name.slice(0, 3).toUpperCase(), name, category: category as any, targetUrl: '', statement: '',
     notes: '', messages: [], httpLogs: [], terminalLines: [], squadWorkers: [], graphNodes: [], graphEdges: [],

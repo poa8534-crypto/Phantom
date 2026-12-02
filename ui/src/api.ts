@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { AgentModelId, Challenge, WorkspaceState } from './types';
+import type { AgentModelId, Challenge, TargetAnswer, WorkspaceState } from './types';
 import { isLockedError, lockChanged } from './auth/lockState';
 import type { HostFirewall } from './security/hostfw';
 
@@ -79,8 +79,10 @@ export const api = {
   update: (id: string, patch: Record<string, string>) => call<Challenge>('update_challenge', { id, patch }),
   ask: (id: string, model: AgentModelId, prompt: string, image?: string, web = false, spoken = false) =>
     call<Challenge>('ask', { id, model, prompt, image: image ?? null, web, spoken }),
-  decide: (id: string, approval: string, approve: boolean) =>
-    call<Challenge>('decide', { id, approval, approve }),
+  decide: (id: string, approval: string, approve: boolean, confirm = '') =>
+    call<Challenge>('decide', { id, approval, approve, confirm }),
+  /** Your click on the target card. */
+  verifyTarget: (id: string, answer: TargetAnswer) => call<Challenge>('verify_target', { id, ...answer }),
   stop: () => call<void>('stop'),
   /** Cancel only the reply being written; a running tool or agent is not touched. */
   cancelReply: () => call<void>('cancel_reply'),
@@ -89,8 +91,8 @@ export const api = {
   autonomous: (id: string) =>
     call<{ challenge: Challenge; reason: string; ran: number }>('autonomous', { id }),
   approveReadOnly: (id: string) => call<Challenge>('approve_read_only', { id }),
-  decideStep: (id: string, approval: string, approve: boolean, isolated: boolean) =>
-    call<Challenge>('decide', { id, approval, approve, isolated }),
+  decideStep: (id: string, approval: string, approve: boolean, isolated: boolean, confirm = '') =>
+    call<Challenge>('decide', { id, approval, approve, isolated, confirm }),
   record: (command: string, args: Record<string, unknown>) => call<Challenge>(command, args),
   routing: () => call<Routing>('routing'),
   setRoute: (role: string, model: string) => call<Routing>('set_route', { role, model }),

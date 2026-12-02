@@ -1,18 +1,14 @@
-import { Camera, MessageSquarePlus, Moon, Plus, Sun, Wrench } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import type { Challenge, ThemeMode } from '../types';
+import { flagsToShow } from './barStatus';
 
 interface SidebarProps {
   challenges: Challenge[];
   activeChallengeId: string;
   theme: ThemeMode;
-  connected: boolean;
   width: number;
   onSelectChallenge: (id: string) => void;
-  onNewChat: () => void;
   onOpenNewChallenge: () => void;
-  onOpenScreenCapture: () => void;
-  onOpenBench: () => void;
-  onOpenBackendStatus: () => void;
   onToggleTheme: () => void;
 }
 
@@ -21,33 +17,18 @@ export function Sidebar({
   challenges,
   activeChallengeId,
   theme,
-  connected,
   width,
   onSelectChallenge,
-  onNewChat,
   onOpenNewChallenge,
-  onOpenScreenCapture,
-  onOpenBench,
-  onOpenBackendStatus,
   onToggleTheme,
 }: SidebarProps) {
-  const foot =
-    'h-8 flex-1 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/8 transition';
   return (
     <nav
       aria-label="Challenges"
       style={{ width }}
       className="shrink-0 h-full flex flex-col select-none bg-slate-100 dark:bg-[#080b0a] border-r border-slate-200 dark:border-white/8"
     >
-      <div className="px-3 pt-3 pb-2 space-y-1.5">
-        <button
-          type="button"
-          onClick={onNewChat}
-          className="w-full h-9 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[12.5px] font-medium text-white flex items-center justify-center gap-2 transition"
-        >
-          <MessageSquarePlus className="w-4 h-4" />
-          New chat
-        </button>
+      <div className="px-3 pt-3 pb-2">
         <button
           type="button"
           onClick={onOpenNewChallenge}
@@ -61,24 +42,26 @@ export function Sidebar({
       <div className="px-4 pt-2 pb-1 text-[10.5px] font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-500">
         Challenges
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 space-y-0.5">
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2 space-y-1.5">
         {challenges.map((c) => {
           const active = c.id === activeChallengeId;
+          // As in the right bar: ones you rejected do not count.
+          const flags = flagsToShow(c.flags).shown.length;
           return (
             <button
               key={c.id}
               type="button"
               onClick={() => onSelectChallenge(c.id)}
               aria-current={active ? 'true' : undefined}
-              className={`w-full text-left rounded-lg px-2.5 py-2 flex items-start gap-2.5 transition border ${
+              className={`w-full text-left rounded-xl px-3 py-1 flex items-center gap-2.5 transition border ${
                 active
-                  ? 'bg-white dark:bg-white/7 border-slate-200 dark:border-white/10'
-                  : 'border-transparent hover:bg-slate-200/60 dark:hover:bg-white/5'
+                  ? 'bg-white dark:bg-white/10 border-slate-300 dark:border-white/20'
+                  : 'border-slate-200 dark:border-white/10 hover:bg-slate-200/60 dark:hover:bg-white/5'
               }`}
             >
               <span
-                className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
-                  active ? 'bg-emerald-500' : c.flags.length ? 'bg-amber-500' : 'bg-slate-400 dark:bg-slate-600'
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  active ? 'bg-emerald-500' : flags ? 'bg-amber-500' : 'bg-slate-400 dark:bg-slate-600'
                 }`}
               />
               <span className="min-w-0">
@@ -87,7 +70,7 @@ export function Sidebar({
                 </span>
                 <span className="block text-[10.5px] font-mono text-slate-500 truncate">
                   {c.category}
-                  {c.flags.length ? ` · ${c.flags.length} flag${c.flags.length > 1 ? 's' : ''}` : ''}
+                  {flags ? ` · ${flags} flag${flags > 1 ? 's' : ''}` : ''}
                 </span>
               </span>
             </button>
@@ -95,25 +78,19 @@ export function Sidebar({
         })}
       </div>
 
-      <div className="shrink-0 p-2 border-t border-slate-200 dark:border-white/8 space-y-1">
-        <div className="flex gap-1">
-          <button type="button" onClick={onOpenScreenCapture} className={foot} title="Capture the screen">
-            <Camera className="w-3.5 h-3.5" /> Capture
-          </button>
-          <button type="button" onClick={onOpenBench} className={foot} title="Open the tool bench">
-            <Wrench className="w-3.5 h-3.5" /> Bench
-          </button>
-        </div>
-        <div className="flex gap-1 pl-10">
-          <button type="button" onClick={onOpenBackendStatus} className={foot} title="Backend status">
-            <span className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-500' : 'bg-red-500'}`} />
-            {connected ? 'Backend' : 'Offline'}
-          </button>
-          <button type="button" onClick={onToggleTheme} className={foot} title="Switch dark and light">
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            {theme === 'dark' ? 'Light' : 'Dark'}
-          </button>
-        </div>
+      {/* Room on the left for the security shield. */}
+      <div className="shrink-0 h-14 pl-14 pr-3 border-t border-slate-200 dark:border-white/8 flex items-center justify-between text-[12px] text-slate-600 dark:text-slate-300">
+        <span>Dark mode</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={theme === 'dark'}
+          aria-label="Dark mode"
+          onClick={onToggleTheme}
+          className={`h-5 w-9 rounded-full p-0.5 transition ${theme === 'dark' ? 'bg-emerald-600' : 'bg-slate-400'}`}
+        >
+          <span className={`block h-4 w-4 rounded-full bg-white transition-transform ${theme === 'dark' ? 'translate-x-4' : ''}`} />
+        </button>
       </div>
     </nav>
   );

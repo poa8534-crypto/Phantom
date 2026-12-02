@@ -12,7 +12,7 @@ export const CATEGORIES = [
   'web', 'pwn', 'reverse', 'crypto', 'forensics', 'network', 'osint', 'stego', 'misc',
 ] as const;
 
-export type StudioTab = 'investigate' | 'browser' | 'requests' | 'page' | 'terminal' | 'shell' | 'graphs' | 'flags';
+export type StudioTab = 'investigate' | 'browser' | 'requests' | 'terminal' | 'shell' | 'graphs' | 'flags';
 
 export type ChallengeCategory = (typeof CATEGORIES)[number];
 
@@ -31,6 +31,8 @@ export interface ApprovalRequest {
   resolvedAt?: string;
   /** Only reads: nothing is changed, deleted or sent anywhere if you run it. */
   readOnly?: boolean;
+  /** Why the word "confirmed" must be typed before this runs, or null. */
+  confirm?: string | null;
 }
 
 export interface ChatMessage {
@@ -153,6 +155,28 @@ export interface Experiment {
   result: string;
   hypothesis: number | null;
   readOnly: boolean;
+  confirm?: string | null;
+}
+
+/** Whether you have confirmed that the target may be tested. */
+export interface Verification {
+  state: 'no-target' | 'needed' | 'declined' | 'expired' | 'verified';
+  /** The hosts that were confirmed, or that would be. */
+  hosts: string[];
+  /** A host that turned up since and waits for your answer. */
+  drift: string;
+  answer: string;
+  by: string;
+  until: string;
+  platform: string;
+}
+
+export interface TargetAnswer {
+  answer: 'lab' | 'client' | 'contest' | 'no';
+  by?: string;
+  until?: string;
+  platform?: string;
+  isolated?: boolean;
 }
 
 export interface WebPreviewState {
@@ -179,6 +203,7 @@ export interface ExecutionHistoryItem {
 }
 
 export interface Challenge {
+  verification: Verification;
   hypotheses: Hypothesis[];
   findings: Finding[];
   experiments: Experiment[];
