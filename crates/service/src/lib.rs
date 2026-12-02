@@ -593,7 +593,7 @@ mod tests {
     fn web_search_is_refused_offline_and_for_engagements() {
         let root = std::env::temp_dir().join(format!("deck-web-offline-{}", std::process::id()));
         let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
-        let service = Service::open(paths).unwrap();
+        let service = Service::open_unlocked(paths).unwrap();
         let quiet = |_: &str, _: Value| {};
         let made = service
             .call("create_challenge", &json!({"name": "c", "category": "misc", "target": "", "statement": "s"}), true, &quiet)
