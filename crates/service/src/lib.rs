@@ -602,6 +602,11 @@ mod tests {
         assert!(error.contains("must stay on your computer"), "{error}");
         let view = service.view(&id).unwrap();
         assert!(!view["timeline"].to_string().contains("searched the web"), "a refused search was audited as sent");
+        // An engagement refuses it too, with Offline mode off.
+        service.call("set_offline", &json!({"offline": false}), true, &quiet).unwrap();
+        service.call("update_challenge", &json!({"id": id, "patch": {"kind": "engagement"}}), true, &quiet).unwrap();
+        let error = service.call("ask", &ask, true, &quiet).unwrap_err().to_string();
+        assert!(error.contains("must stay on your computer"), "{error}");
         // A local model never searches.
         let local = json!({"id": id, "model": "qwen", "prompt": "latest rust version", "web": true});
         assert!(service.call("ask", &local, true, &quiet).unwrap_err().to_string().contains("needs Claude"));
