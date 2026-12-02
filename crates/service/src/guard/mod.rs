@@ -6,9 +6,12 @@
 //!
 //! On an intrusion the responses are fixed and never involve a model or ARTEX:
 //! write the security log, lock the app, stop ARTEX if Phantom started it, stop
-//! Phantom's own child processes, show a desktop notification. ARTEX is only ever
-//! started by a click (see `artex`), never by a detection, because an attacker
-//! can cause detections on purpose.
+//! Phantom's own child processes, show a desktop notification. A notice (loose
+//! folder permissions, a Phantom child listening on the network) is only logged,
+//! notified and shown: an exposed listener is usually the owner's own reverse-shell
+//! catcher (`nc -lvnp 4444`), so it is never stopped and never locks the app.
+//! ARTEX is only ever started by a click (see `artex`), never by a detection,
+//! because an attacker can cause detections on purpose.
 
 pub mod artex;
 mod tamper;
@@ -52,14 +55,16 @@ impl Rule {
             Rule::ToolDefinitionChanged => "Tool definitions changed",
             Rule::ScriptChanged => "Helper scripts changed",
             Rule::FolderPermissions => "Phantom's folders are open to others",
-            Rule::ExposedListener => "A Phantom process listened on the network",
+            Rule::ExposedListener => "A Phantom process is listening on the network",
             Rule::ArtexUnauthenticated => "ARTEX answered without a login",
         }
     }
 
-    /// An intrusion gets every response; a weak setting only a notice.
+    /// An intrusion gets every response (lock, stop). A notice is only logged,
+    /// notified and shown: a weak setting, or a listener (often the owner's own
+    /// reverse-shell catcher, so it is never stopped).
     pub fn intrusion(self) -> bool {
-        self != Rule::FolderPermissions
+        !matches!(self, Rule::FolderPermissions | Rule::ExposedListener)
     }
 }
 
@@ -123,7 +128,8 @@ pub trait Responses: Send + Sync {
     fn stop_children(&self);
     /// Stops ARTEX only if Phantom started it; returns whether it did.
     fn stop_artex(&self) -> bool;
-    fn notify(&self, title: &str, body: &str);
+    /// `urgent` for an intrusion; a notice uses normal urgency, so it does not stay on screen.
+    fn notify(&self, title: &str, body: &str, urgent: bool);
     fn audit(&self, line: &str);
 }
 
@@ -147,10 +153,11 @@ impl Responses for SystemResponses {
         artex::stop()
     }
 
-    fn notify(&self, title: &str, body: &str) {
+    fn notify(&self, title: &str, body: &str, urgent: bool) {
         // Fixed texts only (rule titles), never file names or other outside strings.
+        let urgency = if urgent { "--urgency=critical" } else { "--urgency=normal" };
         if let Ok(mut child) = std::process::Command::new("notify-send")
-            .args(["--app-name=Phantom", "--urgency=critical", "--", title, body])
+            .args(["--app-name=Phantom", urgency, "--", title, body])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -210,8 +217,8 @@ impl Config {
         self.data.join("guard/settings.json")
     }
 
-    /// Ports the owner allows children to listen on (e.g. a reverse-shell catcher):
-    /// `{"allow_ports": [4444]}` in `guard/settings.json`.
+    /// Ports a child may listen on without even an alert (e.g. a reverse-shell
+    /// catcher): `{"allow_ports": [4444]}` in `guard/settings.json`.
     fn allowed_ports(&self) -> Vec<u16> {
         std::fs::read_to_string(self.settings())
             .ok()
@@ -227,7 +234,6 @@ struct Finding {
     key: String,
     facts: Vec<Fact>,
     display: Vec<String>,
-    listener: Option<listeners::Listener>,
 }
 
 #[derive(Default)]
@@ -284,7 +290,7 @@ impl Guard {
             display.extend(changed.iter().map(|(n, _)| format!("changed {n}")));
             display.extend(removed.iter().map(|n| format!("removed {n}")));
             let key = format!("{}:{}", rule.name(), display.join("|") + &hashes.iter().map(tamper::hex).collect::<String>());
-            out.push(Finding { rule, key, facts, display, listener: None });
+            out.push(Finding { rule, key, facts, display });
         }
     }
 
@@ -299,7 +305,6 @@ impl Guard {
                     key: format!("perm:{}:{mode}:{}", dir.display(), meta.uid()),
                     facts: vec![Fact::Mode(mode), Fact::Uid(meta.uid())],
                     display: vec![format!("{} (mode {mode:04o}; should be 0700, owned by you)", dir.display())],
-                    listener: None,
                 });
             }
         }
@@ -315,8 +320,10 @@ impl Guard {
                 rule: Rule::ExposedListener,
                 key: format!("listener:{}:{}", l.pid, l.port),
                 facts: vec![Fact::Pid(l.pid), Fact::Port(l.port)],
-                display: vec![format!("process {} listened on {}:{}", l.pid, l.addr, l.port)],
-                listener: Some(l),
+                display: vec![
+                    format!("process {} listens on {}:{} (left running)", l.pid, l.addr, l.port),
+                    format!("expected? add {} to allow_ports in {}", l.port, self.cfg.settings().display()),
+                ],
             });
         }
     }
@@ -334,7 +341,6 @@ impl Guard {
                 key: format!("artex:{port}:{status}"),
                 facts: vec![Fact::Port(port), Fact::HttpStatus(status)],
                 display: vec![format!("GET /api/tasks on 127.0.0.1:{port} without a token answered {status}")],
-                listener: None,
             });
         }
     }
@@ -369,7 +375,6 @@ impl Guard {
             key: String::new(),
             facts: vec![Fact::Count("wrong passphrases in a row", consecutive as u64)],
             display: Vec::new(),
-            listener: None,
         }))
     }
 
@@ -379,13 +384,6 @@ impl Guard {
         let facts: Vec<String> = f.facts.iter().map(Fact::line).collect();
         r.audit(&format!("ALERT {} {}", f.rule.name(), facts.join(", ")));
         done.push("written to the security log");
-        if let Some(l) = &f.listener
-            && let Some(root) = self.cfg.root_pid
-            && listeners::stop(root, l)
-        {
-            r.audit(&format!("stopped process {} listening on port {}", l.pid, l.port));
-            done.push("stopped the listening process");
-        }
         if f.rule.intrusion() {
             r.lock_app(f.rule.name());
             done.push("locked Phantom");
@@ -395,7 +393,7 @@ impl Guard {
             r.stop_children();
             done.push("stopped Phantom's running tools");
         }
-        r.notify(&format!("Phantom: {}", f.rule.title()), "Open Phantom to see the alert.");
+        r.notify(&format!("Phantom: {}", f.rule.title()), "Open Phantom to see the alert.", f.rule.intrusion());
         done.push("desktop notification");
         let mut state = self.state();
         state.next_id += 1;

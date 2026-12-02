@@ -155,16 +155,6 @@ pub fn unexpected(root: u32, expected: &dyn Fn(&Listener) -> bool) -> Vec<Listen
     of_tree(root).into_iter().filter(|l| l.exposed() && !expected(l)).collect()
 }
 
-/// Stop the process holding an unexpected listener, only if it is still below
-/// `root` (never `root` itself, never anything else on the machine).
-pub fn stop(root: u32, listener: &Listener) -> bool {
-    if listener.pid == root || !tree(root).contains(&listener.pid) {
-        return false;
-    }
-    // SAFETY: plain signal to a process id that is a descendant of `root`.
-    unsafe { libc::kill(listener.pid as i32, libc::SIGKILL) == 0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn stops_a_child_listening_on_all_addresses() {
+    fn finds_a_child_listening_on_all_addresses() {
         let me = std::process::id();
         let (mut child, port) = child_listening("0.0.0.0");
         let bad = unexpected(me, &|_| false);
@@ -248,11 +238,9 @@ mod tests {
         assert_eq!(l.port, port);
         // An allowance (like the remote-access port) keeps it.
         assert!(!unexpected(me, &|x| x.port == port).iter().any(|x| x.pid == child.id()));
-        // Never this process itself, never a process outside the tree.
-        assert!(!stop(me, &Listener { pid: me, ..l.clone() }));
-        assert!(!stop(child.id(), &Listener { pid: me, ..l.clone() }));
-        assert!(stop(me, &l));
-        let status = child.wait().unwrap();
-        assert!(!status.success());
+        // Only reported: the audit never stops anything (a reverse-shell catcher is often the point).
+        assert!(child.try_wait().unwrap().is_none());
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }

@@ -111,9 +111,10 @@ Code: `crates/service/src/auth.rs` (Rust, the enforcement), `ui/src/auth/` (what
   `bwrap --unshare-net`; with none working the tool runs as before. The run's command line starts with
   `[offline]`, or with a warning that no offline sandbox works here.
 - **Listener audit** (`crates/core/src/listeners.rs`). Sockets of Phantom's own child processes are found
-  from `/proc/net/tcp{,6}` and `/proc/<pid>/fd`. A child listening on a non-loopback address is stopped and
-  raises an alert. Phantom's own remote-access listener (Tailscale address, port 8420, only while sharing
-  is on) is expected.
+  from `/proc/net/tcp{,6}` and `/proc/<pid>/fd`. A child listening on a non-loopback address raises an
+  alert only (see the guard below): it is never stopped and never locks the app, because catching a reverse
+  shell (`nc -lvnp 4444`) from Phantom is normal work. Phantom's own remote-access listener (Tailscale
+  address, port 8420, only while sharing is on) is expected.
 - **Host firewall** (`scripts/host-firewall.sh`). Prints an nftables default-deny-inbound ruleset in its own
   table `inet phantom_guard` (allows loopback, established/related, the ICMP/ICMPv6 and DHCP replies
   networking needs, Tailscale's WireGuard port and port 8420 on `tailscale0` for remote sharing;
@@ -129,9 +130,15 @@ Checks: failed unlocks, tamper (SHA-256 of tool definition files and `scripts/`,
 config and data folders must be 0700 and owned by the owner), unexpected listeners, ARTEX's web UI
 answering without authentication.
 
-On a detection Phantom responds **deterministically only**: lock the app, stop its own child processes,
-stop ARTEX if Phantom started it, a desktop notification (`notify-send`), and a security-log entry. The UI
-then shows an alert with **Investigate with ARTEX**.
+Phantom responds **deterministically only**, in two tiers:
+
+- **Intrusion** (tamper of tool definitions or `scripts/`, failed unlocks, ARTEX answering without a login):
+  lock the app, stop its own child processes, stop ARTEX if Phantom started it, a critical desktop
+  notification (`notify-send`), and a security-log entry. The shield turns red and the panel opens.
+- **Notice** (an exposed listener, loose folder permissions): a security-log entry and a normal desktop
+  notification only; nothing is locked or stopped. The shield turns amber.
+
+Every alert offers **Investigate with ARTEX**.
 
 Built in `crates/service/src/guard/` (scan every 60 s, first one 5 s after start; `guard_*` commands) and
 `ui/src/components/SecurityGuard.tsx` (shield in the bottom-left corner, panel of alerts).
@@ -143,8 +150,10 @@ Built in `crates/service/src/guard/` (scan every 60 s, first one 5 s after start
 - Folder permissions (config, tools, data folders not 0700 or not owned by you) are a **notice**: logged and
   notified, but no lock and nothing stopped, because it is a weak setting rather than an attack. **Set
   folders to 0700** fixes it.
-- Exposed listener: the process is stopped, then the full response. A reverse-shell catcher on purpose
-  needs its port in `<data>/guard/settings.json`: `{"allow_ports": [4444]}`.
+- Exposed listener: a **notice**. The alert names the process id and port; the process keeps running (a
+  reverse-shell catcher is the usual reason). Ports you never want to hear about go in
+  `<data>/guard/settings.json` (`~/.local/share/ctfdeck/guard/settings.json`): `{"allow_ports": [4444]}`;
+  a listener on such a port raises nothing at all. Still listening at the next scan: not raised again.
 - Failed unlocks: an alert at 5 wrong passphrases in a row and every 5 after that (the app lock calls
   `guard::failed_unlock(n)`).
 - The same condition is raised once, not on every scan; if it goes away and comes back it is raised again.

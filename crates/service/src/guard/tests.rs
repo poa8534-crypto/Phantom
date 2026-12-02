@@ -28,8 +28,8 @@ impl Responses for Record {
         self.0.lock().unwrap().push("artex".into());
         false
     }
-    fn notify(&self, title: &str, _body: &str) {
-        self.0.lock().unwrap().push(format!("notify:{title}"));
+    fn notify(&self, title: &str, _body: &str, urgent: bool) {
+        self.0.lock().unwrap().push(format!("notify:{title}:{urgent}"));
     }
     fn audit(&self, line: &str) {
         self.0.lock().unwrap().push(format!("audit:{line}"));
@@ -139,27 +139,67 @@ fn failed_unlocks_alert_at_the_threshold() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// A child of this test listening on every address is found, stopped and raised.
-#[test]
-fn a_child_listening_on_all_addresses_is_stopped_and_raised() {
-    let (mut g, rec, root) = guard();
-    g.cfg.root_pid = Some(std::process::id());
-    g.scan();
-    rec.take();
+/// The listener tests see every child of this test process, so they take turns.
+static LISTENER_TESTS: Mutex<()> = Mutex::new(());
+
+/// A listening child of this test, bound to `addr`; returns it and its port.
+fn listening_child(addr: &str) -> (std::process::Child, u16) {
     let mut child = std::process::Command::new("python3")
-        .args(["-c", "import socket,time\ns=socket.socket()\ns.bind(('0.0.0.0',0))\ns.listen()\nprint(s.getsockname()[1],flush=True)\ntime.sleep(30)"])
+        .args(["-c", "import socket,sys,time\ns=socket.socket()\ns.bind((sys.argv[1],0))\ns.listen()\nprint(s.getsockname()[1],flush=True)\ntime.sleep(30)", addr])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
-    let port: u16 = line.trim().parse().unwrap();
+    let port = line.trim().parse().unwrap();
+    (child, port)
+}
+
+/// A child listening on every address (like `nc -lvnp 4444`) is only reported:
+/// logged, notified and shown, never stopped, never a lock.
+#[test]
+fn a_child_listening_on_all_addresses_is_reported_but_left_running() {
+    let _turn = LISTENER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut g, rec, root) = guard();
+    g.cfg.root_pid = Some(std::process::id());
+    g.scan();
+    rec.take();
+    let (mut child, port) = listening_child("0.0.0.0");
     let raised = g.scan();
     let a = raised.iter().find(|a| a.rule == Rule::ExposedListener).expect("raised");
+    assert!(!a.rule.intrusion());
     assert!(a.facts.contains(&Fact::Port(port)));
     assert!(a.facts.contains(&Fact::Pid(child.id())));
-    assert!(a.responses.contains(&"stopped the listening process"));
-    assert!(!child.wait().unwrap().success(), "the child was killed");
+    assert_eq!(a.responses, ["written to the security log", "desktop notification"]);
+    let log = rec.take();
+    let kinds: Vec<&str> = log.iter().map(|l| l.split(':').next().unwrap()).collect();
+    assert_eq!(kinds, ["audit", "notify"], "no lock, no stopping: {log:?}");
+    assert!(log[1].ends_with(":false"), "a notice is not a critical notification");
+    assert!(child.try_wait().unwrap().is_none(), "the listener is left running");
+    // Still listening a minute later: not raised again.
+    assert!(g.scan().iter().all(|a| a.rule != Rule::ExposedListener));
+    assert!(rec.take().is_empty());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A port in `allow_ports` does not even raise an alert.
+#[test]
+fn an_allowed_port_raises_nothing() {
+    let _turn = LISTENER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut g, rec, root) = guard();
+    g.cfg.root_pid = Some(std::process::id());
+    g.scan();
+    rec.take();
+    let (mut child, port) = listening_child("0.0.0.0");
+    std::fs::create_dir_all(g.cfg.data.join("guard")).unwrap();
+    std::fs::write(g.cfg.data.join("guard/settings.json"), format!("{{\"allow_ports\": [{port}]}}")).unwrap();
+    assert!(g.scan().iter().all(|a| a.rule != Rule::ExposedListener));
+    assert!(rec.take().is_empty());
+    assert!(child.try_wait().unwrap().is_none());
+    child.kill().unwrap();
+    child.wait().unwrap();
     let _ = std::fs::remove_dir_all(root);
 }
 

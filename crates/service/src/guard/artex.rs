@@ -119,8 +119,8 @@ fn questions(rule: Rule) -> &'static str {
             last changed if that can be seen. Do not run the programs they name.",
         Rule::FolderPermissions => "Check the owner and mode of ~/.config/ctfdeck and ~/.local/share/ctfdeck and the \
             files in them, and say which files other users could read or change.",
-        Rule::ExposedListener => "Phantom stopped the process with the id above because it listened on a \
-            non-loopback address on the port above. List every TCP port this machine \
+        Rule::ExposedListener => "A process started by Phantom (the process id above) listens on a \
+            non-loopback address on the port above; Phantom left it running. List every TCP port this machine \
             now listens on that is reachable from other machines, and which process owns each.",
         Rule::ArtexUnauthenticated => "ARTEX's own API on the port above answered a request that carried no \
             token. Check from 127.0.0.1 which /api paths answer without a token and whether a POST from another \
