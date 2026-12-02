@@ -37,6 +37,7 @@ def main():
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--limit", type=int, default=1024)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--targets", default="all-linear", help="all-linear, or a comma list such as q_proj,k_proj,v_proj,o_proj (use this for mixture-of-experts models: their experts are not plain linear layers)")
     a = ap.parse_args()
     random.seed(a.seed)
     torch.manual_seed(a.seed)
@@ -44,7 +45,7 @@ def main():
     model = AutoModelForCausalLM.from_pretrained(a.base, torch_dtype=torch.bfloat16).cuda()
     model.gradient_checkpointing_enable()
     model.enable_input_require_grads()
-    model = get_peft_model(model, LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.05, target_modules="all-linear", task_type="CAUSAL_LM"))
+    model = get_peft_model(model, LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.05, target_modules=("all-linear" if a.targets == "all-linear" else a.targets.split(",")), task_type="CAUSAL_LM"))
     model.print_trainable_parameters()
     rows = [json.loads(l) for l in open(a.data) if l.strip()]
     data = [encode(tok, r["messages"], a.limit) for r in rows]
@@ -52,6 +53,7 @@ def main():
     steps = a.epochs * (len(data) // (a.micro * a.accum) or 1)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 5) * max(0.05, 1 - s / max(steps, 1)))
     model.train()
+    tokens = sum(len(x[0]) for x in data) * a.epochs
     started, step = time.time(), 0
     for epoch in range(a.epochs):
         random.shuffle(data)
@@ -73,7 +75,7 @@ def main():
             step += 1
             print(f"epoch {epoch + 1} step {step}/{steps} loss {total:.4f} {time.time() - started:.0f}s", flush=True)
     model.save_pretrained(a.out)
-    json.dump({"base": a.base, "examples": len(data), "epochs": a.epochs, "lr": a.lr, "rank": a.rank, "seconds": round(time.time() - started),
+    json.dump({"base": a.base, "examples": len(data), "epochs": a.epochs, "lr": a.lr, "rank": a.rank, "seconds": round(time.time() - started), "tokens_per_second": round(tokens / max(time.time() - started, 1)), "targets": a.targets,
                "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)}, open(a.out + "/train_info.json", "w"))
 
 
