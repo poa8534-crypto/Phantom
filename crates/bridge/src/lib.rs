@@ -99,7 +99,8 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
     for r in &runs {
         let line = |n: usize, level: &str, text: &str| {
             json!({"id": format!("{}-{n}", r.id), "timestamp": r.created_at.to_string(),
-                   "workerName": r.command.split(' ').next().unwrap_or(""),
+                   "workerName": r.command.strip_prefix('[').and_then(|c| c.split_once("] ")).map_or(r.command.as_str(), |(_, c)| c)
+                       .split(' ').next().unwrap_or(""),
                    "level": level, "text": text})
         };
         terminal.push(line(0, "cmd", &format!("$ {}", r.command)));

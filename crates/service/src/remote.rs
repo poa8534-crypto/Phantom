@@ -317,7 +317,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*seen.lock().unwrap(), "flag{sent_over}");
-        assert_eq!(view["executionHistory"][0]["label"], "cat evil");
+        // With no target, `cat` runs offline and the label says so.
+        assert!(view["executionHistory"][0]["label"].as_str().unwrap().ends_with("cat evil"));
         assert!(run(&code, "run", json!({"id": id, "line": "sudo id"})).is_err());
         assert!(run(&code, "term_open", json!({"id": id})).unwrap_err().to_string().contains("not allowed"));
         // An isolated run sees the challenge folder and nothing else of yours.

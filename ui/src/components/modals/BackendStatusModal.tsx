@@ -46,6 +46,12 @@ export function BackendStatusModal({ open, onClose }: { open: boolean; onClose: 
                 </div>
               ))}
             </div>
+            {doctor.hostFirewall && (
+              <div className="flex justify-between gap-3 border-t border-slate-200 dark:border-white/10 pt-2" title={doctor.hostFirewall.detail}>
+                <span>Host firewall</span>
+                <span>{doctor.hostFirewall.state === 'active' ? 'looks active' : 'unknown'}</span>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => api.unloadModel().then(refresh)}

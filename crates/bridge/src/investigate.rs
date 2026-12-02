@@ -505,7 +505,9 @@ fn experiment(
     }
     let words: Vec<&str> = std::iter::once(proposal.program.as_str())
         .chain(proposal.args.iter().map(String::as_str))
-        .chain(script.split(|c: char| c.is_whitespace() || "'\"(),".contains(c)).filter(|w| w.contains("://")))
+        // Split on spaces only: the scope check reads a URL inside code itself, and cutting at quotes
+        // would hide `'http://ok.test'@169.254.169.254/`.
+        .chain(script.split_whitespace().filter(|w| w.contains("://")))
         .collect();
     if let Err(why) = deck_core::scope::check(c, &words, &deck_core::deck::today()) {
         return Ok(Err(why));
@@ -696,6 +698,10 @@ mod tests {
         assert_eq!((done.accepted, done.refused.len()), (1, 1));
         let p = deck.store.proposals(c.id).unwrap();
         assert_eq!((p[1].program.as_str(), p[1].script.as_str()), ("python3", "print(1)"));
+        // A quote before `@` in a script does not hide the metadata address from the check.
+        let sneaky = r#"{"steps":[{"purpose":"p","expect":"e","command":"","script":"import os; os.system(\"curl 'http://10.0.0.1'@169.254.169.254/latest\")","hypothesis":0}]}"#;
+        let done = apply(&deck, &c, Role::Operator, sneaky).unwrap();
+        assert_eq!((done.accepted, done.refused.len()), (0, 1), "{:?}", done.refused);
         assert!(read_only("file", &["x".into()]) && !read_only("binwalk", &["-e".into()]) && !read_only("curl", &[]));
         std::fs::remove_dir_all(root).unwrap();
     }

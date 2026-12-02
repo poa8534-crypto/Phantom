@@ -118,7 +118,7 @@ impl Deck {
         let words: Vec<&str> =
             std::iter::once(program).chain(args.iter().map(String::as_str)).collect();
         if !isolated {
-            crate::scope::check(challenge, &words, &today())?;
+            crate::scope::check_resolved(challenge, &words, &today(), &crate::netguard::system_resolver)?;
         }
         let folder = self.work_folder(challenge.id)?;
         // `./name` means a file in the challenge's folder.
@@ -129,8 +129,13 @@ impl Deck {
         };
         let path = found.ok_or_else(|| format!("`{program}` is not installed"))?;
         let mut command = shell_words::join(words.iter().copied());
+        // Tools that need no network run without one (`isolated` already has none).
+        let offline = (!isolated && crate::offline::wanted(challenge, program, args)).then(crate::offline::prefix);
         if isolated {
             command = format!("[isolated] {command}");
+        } else if let Some(prefix) = &offline {
+            let label = if prefix.is_some() { crate::offline::LABEL } else { crate::offline::WARNING };
+            command = format!("{label} {command}");
         }
         let key = if isolated { None } else { cache::key(&path, args, &folder) };
         let hit = match &key {
@@ -146,6 +151,9 @@ impl Deck {
                     let inner = if program.contains('/') { program } else { path };
                     let wrapped = crate::sandbox::command(&folder, inner, args);
                     Job::spawn_in(Some(&folder), "bwrap", &wrapped, wake)?
+                } else if let Some(Some(prefix)) = offline {
+                    let wrapped: Vec<String> = prefix[1..].iter().cloned().chain([path.to_string()]).chain(args.iter().cloned()).collect();
+                    Job::spawn_in(Some(&folder), &prefix[0], &wrapped, wake)?
                 } else {
                     Job::spawn_in(Some(&folder), path, args, wake)?
                 })
@@ -417,6 +425,9 @@ mod tests {
         assert_eq!(second.2, ["flag{cached_run}"]);
         let runs = deck.store.runs(challenge.id, 10).unwrap();
         assert_eq!(runs.len(), 2);
+        // `strings` needs no network: it ran offline, and says so.
+        let label = if crate::offline::prefix().is_some() { crate::offline::LABEL } else { crate::offline::WARNING };
+        assert!(runs[0].command.starts_with(label), "{}", runs[0].command);
         assert!(std::path::Path::new(runs[0].output_file.as_ref().unwrap()).is_file());
         assert_eq!(deck.store.flags(challenge.id).unwrap().len(), 1);
         assert!(deck.execute(&challenge, "no-such-tool", &[], false, || {}).is_err());
