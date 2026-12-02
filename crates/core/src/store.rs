@@ -148,6 +148,11 @@ CREATE TABLE verifications (
 );
 ", "
 CREATE TABLE archived (challenge_id INTEGER PRIMARY KEY REFERENCES challenges(id) ON DELETE CASCADE);
+", "
+ALTER TABLE findings ADD COLUMN severity TEXT NOT NULL DEFAULT 'unrated'
+    CHECK (severity IN ('unrated', 'info', 'low', 'medium', 'high', 'critical'));
+ALTER TABLE findings ADD COLUMN severity_by TEXT NOT NULL DEFAULT ''
+    CHECK (severity_by IN ('', 'model', 'you'));
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -548,6 +553,22 @@ fn challenge_row(r: &rusqlite::Row) -> rusqlite::Result<Challenge> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_model_never_overwrites_your_severity() {
+        let store = Store::in_memory().unwrap();
+        let c = store.save_challenge("a", "web", "").unwrap();
+        store.add_finding(c.id, "t", "run:1", "q").unwrap();
+        let id = store.findings(c.id).unwrap()[0].id;
+        assert_eq!(store.findings(c.id).unwrap()[0].severity, "unrated");
+        store.set_severity(c.id, id, "high", "model").unwrap();
+        store.set_severity(c.id, id, "you", "model").unwrap_err();
+        store.set_severity(c.id, id, "low", "you").unwrap();
+        store.set_severity(c.id, id, "critical", "model").unwrap();
+        let f = &store.findings(c.id).unwrap()[0];
+        assert_eq!((f.severity.as_str(), f.severity_by.as_str()), ("low", "you"));
+        assert!(store.set_severity(c.id, id, "catastrophic", "you").is_err());
+    }
+
+    #[test]
     fn archived_challenges_are_hidden_and_deleted_ones_are_gone() {
         let store = Store::in_memory().unwrap();
         let a = store.save_challenge("a", "web", "").unwrap();
@@ -606,7 +627,13 @@ pub struct Finding {
     pub source: String,
     pub quote: String,
     pub created_at: i64,
+    /// `unrated` until the analyst or you give one. Reports count it as its own group, never as a guess.
+    pub severity: String,
+    /// Who set it: `model`, `you`, or empty.
+    pub severity_by: String,
 }
+
+pub const SEVERITIES: [&str; 6] = ["critical", "high", "medium", "low", "info", "unrated"];
 
 /// A suggested step that is not tied to a chat message.
 pub struct Experiment<'a> {
@@ -663,12 +690,25 @@ impl Store {
 
     pub fn findings(&self, challenge: i64) -> Result<Vec<Finding>> {
         let mut q = self.db.prepare(
-            "SELECT id, text, source, quote, created_at FROM findings WHERE challenge_id = ?1 ORDER BY id",
+            "SELECT id, text, source, quote, created_at, severity, severity_by FROM findings WHERE challenge_id = ?1 ORDER BY id",
         )?;
         let rows = q.query_map([challenge], |r| {
-            Ok(Finding { id: r.get(0)?, text: r.get(1)?, source: r.get(2)?, quote: r.get(3)?, created_at: r.get(4)? })
+            Ok(Finding { id: r.get(0)?, text: r.get(1)?, source: r.get(2)?, quote: r.get(3)?, created_at: r.get(4)?, severity: r.get(5)?, severity_by: r.get(6)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Rate a finding. `by` is `model` or `you`; a model never overwrites a rating you gave.
+    pub fn set_severity(&self, challenge: i64, finding: i64, severity: &str, by: &str) -> Result<()> {
+        if !SEVERITIES.contains(&severity) || !matches!(by, "model" | "you") {
+            return Err("unknown severity".into());
+        }
+        self.db.execute(
+            "UPDATE findings SET severity = ?3, severity_by = ?4
+             WHERE challenge_id = ?1 AND id = ?2 AND (severity_by <> 'you' OR ?4 = 'you')",
+            params![challenge, finding, severity, by],
+        )?;
+        Ok(())
     }
 
     pub fn add_question(&self, challenge: i64, text: &str) -> Result<()> {

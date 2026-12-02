@@ -4,6 +4,7 @@
 pub mod artifact;
 pub mod decode;
 pub mod investigate;
+pub mod report;
 pub mod web;
 
 use deck_core::llm::{Provider, Request};
@@ -189,7 +190,7 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
     let findings: Vec<Value> = store
         .findings(c.id)?
         .into_iter()
-        .map(|f| json!({"id": f.id, "text": f.text, "source": f.source, "quote": f.quote, "createdAt": f.created_at.to_string()}))
+        .map(|f| json!({"id": f.id, "text": f.text, "source": f.source, "quote": f.quote, "createdAt": f.created_at.to_string(), "severity": f.severity, "severityBy": f.severity_by}))
         .collect();
     let experiments: Vec<Value> = proposals
         .iter()

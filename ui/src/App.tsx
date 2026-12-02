@@ -8,6 +8,7 @@ import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
 import { firstToday, launchGreeting, partOfDay } from './greeting';
 import { Sidebar } from './components/Sidebar';
+import { Outputs, REPORTS_CHANGED } from './components/Outputs';
 import { AgentsMap, nodesOf } from './components/AgentsMap';
 import { UtilBar, UTIL_WIDTH } from './components/UtilBar';
 import { FlagsFound, RightNow, ThisChallenge } from './components/BarSections';
@@ -378,9 +379,12 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     (async () => {
       try {
         const r = await api.investigate(activeId0, 'analyst');
+        // The report is written while this is said.
+        const made = await api.reportPdf(activeId0).then(() => true).catch(() => false);
+        if (made) window.dispatchEvent(new Event(REPORTS_CHANGED));
         const found = r.challenge.findings.slice(-3).map((f) => f.text.replace(/\s+/g, ' ').slice(0, 140));
         const line = found.length
-          ? `The check is finished. I recorded ${r.challenge.findings.length} finding${r.challenge.findings.length > 1 ? 's' : ''}. ${found[0]}. The full record is in Plan. Shall we go through them?`
+          ? `The check is finished. I recorded ${r.challenge.findings.length} finding${r.challenge.findings.length > 1 ? 's' : ''}. ${found[0]}. ${made ? 'The PDF report is ready under Outputs. ' : ''}Shall we go through them?`
           : 'The check is finished, and nothing solid came out of it. The record is in Plan.';
         replaceChallengeInState(r.challenge);
         setActiveTab('investigate');
@@ -796,6 +800,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
             onStop={() => api.stop().catch((e) => showToast(String(e)))}
             onShow={showWaiting}
           />
+          {!home && <Outputs challengeId={activeChallenge.id} onToast={showToast} />}
           {!home && <FlagsFound challenge={activeChallenge} onCopy={handleCopyText} onManage={() => openStudioTab('flags')} />}
           {!home && (
             <ThisChallenge

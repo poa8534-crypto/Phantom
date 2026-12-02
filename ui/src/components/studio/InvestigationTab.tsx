@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type Routing } from '../../api';
+import { REPORTS_CHANGED } from '../Outputs';
 import type { Challenge, Experiment, Hypothesis } from '../../types';
 import { button, card, code, faint, field, primary, title } from './ui';
 
@@ -165,7 +166,16 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
       <div className={`${card} border-emerald-500/30`}>
         <div className="flex items-center gap-2">
           <span className={title}>Report</span>
-          <button type="button" className={`${button} ml-auto`} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
+          <button
+            type="button"
+            className={`${primary} ml-auto`}
+            disabled={busy}
+            title="A PDF with charts, made only from what was recorded"
+            onClick={() => onWork(async () => { const r = await api.reportPdf(id); window.dispatchEvent(new Event(REPORTS_CHANGED)); await api.openReport(id, r.name).catch(() => undefined); return null; }, 'PDF report made: see Outputs')}
+          >
+            Make PDF report
+          </button>
+          <button type="button" className={button} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
             Writeup from record
           </button>
           <button type="button" className={primary} disabled={busy} onClick={() => ask(async () => { setWriteup((await api.writeup(id, true)).markdown); return null; }, 'Writeup ready')}>
@@ -204,7 +214,18 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
                 onChange={(e) => setPicked((p) => (e.target.checked ? [...p, f.id].slice(-6) : p.filter((n) => n !== f.id)))}
               />
               <span className="min-w-0">
-                <span className="font-mono text-slate-500">F{f.id}</span> {f.text}
+                <span className="font-mono text-slate-500">F{f.id}</span>{' '}
+                <select
+                  aria-label={`Severity of F${f.id}`}
+                  className={`${field} h-6 py-0`}
+                  value={f.severity}
+                  title={f.severityBy === 'model' ? 'Estimated by the analyst; change it to overrule' : f.severityBy === 'you' ? 'Set by you' : 'Not rated yet'}
+                  onClick={(e) => e.preventDefault()}
+                  onChange={(e) => onWork(() => api.setSeverity(id, f.id, e.target.value), 'Severity saved')}
+                >
+                  {['unrated', 'info', 'low', 'medium', 'high', 'critical'].map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>{' '}
+                {f.text}
                 <span className={`block ${faint}`}>{f.source}{f.quote && <> · “{f.quote.slice(0, 120)}”</>}</span>
               </span>
             </label>

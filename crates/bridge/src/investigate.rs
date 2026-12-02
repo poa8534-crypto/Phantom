@@ -255,7 +255,8 @@ fn schema(role: Role) -> Option<Value> {
     let number = json!({"type": "integer"});
     match role {
         Role::Analyst => Some(object(json!({
-            "findings": list(object(json!({"text": string, "source": string, "quote": string})), 6),
+            "findings": list(object(json!({"text": string, "source": string, "quote": string,
+                "severity": {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]}})), 6),
             "updates": list(object(json!({"id": number, "status": {"type": "string", "enum": ["unverified", "supported", "rejected"]},
                 "reason": string, "source": string, "quote": string})), 6),
             "questions": list(string.clone(), 4),
@@ -278,7 +279,7 @@ fn task(role: Role, c: &Challenge) -> String {
     match role {
         Role::Analyst => "Role: analyst. From the newest evidence, record new facts as findings. Each finding names its \
             source (run:N, file:N, http:N or statement) and quotes a short exact piece of that source, copied character \
-            for character. Change a hypothesis to supported or rejected only with such a quote that proves it. \
+            for character. Rate each finding's severity (info, low, medium, high, critical) by what it would allow if true; use info when unsure, never inflate. Change a hypothesis to supported or rejected only with such a quote that proves it. \
             Leave lists empty if there is nothing new."
             .into(),
         Role::Planner => "Role: planner. Propose only NEW hypotheses worth testing that are not already listed, \
@@ -448,6 +449,15 @@ pub fn apply(deck: &Deck, c: &Challenge, role: Role, reply: &str) -> Result<Appl
                 }
                 if quoted(deck, c, source, quote)? {
                     store.add_finding(c.id, &shorten(text, 300), source, &shorten(quote, 300))?;
+                    // The analyst's own estimate, marked as such; the same fact seen twice keeps its first rating.
+                    let severity = string(f, "severity");
+                    if let Some(added) = store.findings(c.id)?.iter().rev().find(|x| x.text == shorten(text, 300) && x.source == source)
+                        && added.severity == "unrated"
+                        && deck_core::store::SEVERITIES.contains(&severity)
+                        && severity != "unrated"
+                    {
+                        store.set_severity(c.id, added.id, severity, "model")?;
+                    }
                     done.accepted += 1;
                 } else {
                     done.refused.push(format!("finding not in its source: {}", shorten(text, 120)));
@@ -674,6 +684,13 @@ pub fn plain_writeup(deck: &Deck, c: &Challenge) -> Result<String> {
     Ok(out)
 }
 
+/// A challenge with one run, for the report's tests.
+#[cfg(test)]
+pub(crate) fn report_fixture(name: &str) -> (std::path::PathBuf, Deck, Challenge) {
+    let (root, deck, c, _) = tests::setup(name);
+    (root, deck, c)
+}
+
 #[cfg(test)]
 mod scan_tests {
     use super::*;
@@ -693,7 +710,7 @@ mod tests {
     use deck_core::deck::Paths;
     use deck_core::store::NewRun;
 
-    fn setup(tag: &str) -> (std::path::PathBuf, Deck, Challenge, i64) {
+    pub(super) fn setup(tag: &str) -> (std::path::PathBuf, Deck, Challenge, i64) {
         let root = std::env::temp_dir().join(format!("deck-inv-{tag}-{}", std::process::id()));
         let deck = Deck::open(Paths { data: root.join("d"), home: root.clone(), project: root.clone() }).unwrap();
         let c = deck.store.save_challenge("t", "reverse", "find the password").unwrap();

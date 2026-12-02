@@ -97,6 +97,10 @@ impl Service {
         lock(&self.deck).paths.data.clone()
     }
 
+    fn report_rows(list: Vec<(String, u64, i64)>) -> Vec<Value> {
+        list.into_iter().map(|(name, bytes, at)| json!({"name": name, "bytes": bytes, "at": at})).collect()
+    }
+
     fn greet(&self, args: &Value) -> Result<Value> {
         let field = |key: &str| args[key].as_str().unwrap_or("").chars().take(60).collect::<String>();
         let (part, last, first) = (field("part"), field("last"), args["first"] == true);
@@ -527,6 +531,17 @@ impl Service {
                 }
                 self.view(id)
             }
+            // Your own rating of a finding; a later model run never overwrites it.
+            "set_severity" => {
+                let id = text(args, "id")?;
+                {
+                    let deck = lock(&self.deck);
+                    let c = bridge::challenge(&deck, id)?;
+                    let finding = args["finding"].as_i64().ok_or("which finding?")?;
+                    deck.store.set_severity(c.id, finding, text(args, "severity")?, "you")?;
+                }
+                self.view(id)
+            }
             "archive_challenge" => {
                 let deck = lock(&self.deck);
                 bridge::archive(&deck, text(args, "id")?, args["archived"] != false)?;
@@ -629,6 +644,36 @@ impl Service {
                 let id = text(args, "id")?;
                 self.fetch(id, text(args, "url")?)?;
                 self.view(id)
+            }
+            // The PDF report of what was recorded. Only a click sends this; nothing is sent anywhere.
+            "report_pdf" => {
+                let (name, list) = {
+                    let deck = lock(&self.deck);
+                    let c = bridge::challenge(&deck, text(args, "id")?)?;
+                    let name = bridge::report::make(&deck, &c)?;
+                    (name, bridge::report::list(&deck, c.id)?)
+                };
+                Ok(json!({"name": name, "reports": Self::report_rows(list)}))
+            }
+            "reports" => {
+                let deck = lock(&self.deck);
+                let c = bridge::challenge(&deck, text(args, "id")?)?;
+                Ok(json!({"reports": Self::report_rows(bridge::report::list(&deck, c.id)?)}))
+            }
+            // Opens a report in this computer's PDF viewer: only from this computer's own window.
+            "open_report" if local_paths => {
+                let path = {
+                    let deck = lock(&self.deck);
+                    let c = bridge::challenge(&deck, text(args, "id")?)?;
+                    bridge::report::path_of(&deck, c.id, text(args, "name")?)?
+                };
+                std::process::Command::new("xdg-open")
+                    .arg(path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()?;
+                Ok(Value::Null)
             }
             "add_file" if local_paths => {
                 self.add_path(text(args, "id")?, Path::new(text(args, "path")?))

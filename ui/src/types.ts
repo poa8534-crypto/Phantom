@@ -144,6 +144,9 @@ export interface Finding {
   text: string;
   source: string;
   quote: string;
+  /** unrated until the analyst or you rate it. */
+  severity: 'unrated' | 'info' | 'low' | 'medium' | 'high' | 'critical';
+  severityBy: '' | 'model' | 'you';
 }
 
 export interface Experiment {
