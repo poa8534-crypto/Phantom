@@ -20,6 +20,7 @@ pub mod sandbox;
 pub mod scope;
 pub mod screen;
 pub mod store;
+pub mod toolkb;
 pub mod verify;
 
 pub use deck::Deck;

@@ -299,7 +299,8 @@ fn task(role: Role, c: &Challenge) -> String {
                 "Role: operator. Choose {steps} that best test an unverified hypothesis (give its number, or 0). \
                  `command` is one command run without a shell: no pipes, redirects, variables, globs, && or sudo. \
                  For a Python script put the whole program in `script` and leave `command` empty. \
-                 `purpose` says why, `expect` says what result would support or reject the hypothesis. \
+                 `purpose` starts with what led you here: the finding or run it follows from (for example \"F2\" or \"run:5\"); \
+                 if nothing yet supports the step, say \"no finding yet\" and do not suggest a heavy tool. `expect` says what result would support or reject the hypothesis. \
                  Never repeat something already tried. No denial-of-service actions, and no password guessing or destructive actions unless a note \
                  below says the confirmed target of this CTF allows them.\n\
                  As soon as a hypothesis, finding or output shows how something is encoded (XOR, base64, hex, \
@@ -327,6 +328,23 @@ fn guide_key(c: &Challenge) -> String {
     format!("guide.{}", c.id)
 }
 
+/// What the operator is working on, in words, to pick briefs by.
+fn work_query(deck: &Deck, c: &Challenge) -> Result<String> {
+    let mut q = format!("{} {}", c.category, c.statement.chars().take(400).collect::<String>());
+    for h in deck.store.hypotheses(c.id)?.iter().filter(|h| h.status != "rejected").take(4) {
+        q += &format!(" {}", h.text);
+    }
+    for r in deck.store.runs(c.id, 2)? {
+        q += &format!(" {}", r.command);
+    }
+    Ok(q)
+}
+
+/// Up to three briefs from the Kali guide, for tools that are installed, in about 1.5 KB.
+fn tool_briefs(deck: &Deck, c: &Challenge) -> Result<String> {
+    Ok(deck_core::toolkb::briefs(&work_query(deck, c)?, |e| kits::which(&e.binary()).is_some(), 3, 1500))
+}
+
 pub fn request(deck: &Deck, c: &Challenge, role: Role, provider: Provider) -> Result<Request> {
     let system = match role {
         Role::Writer => format!(
@@ -346,11 +364,17 @@ pub fn request(deck: &Deck, c: &Challenge, role: Role, provider: Provider) -> Re
     }
     .unwrap_or_default();
     let mut system = system;
+    // The briefs of the tools that fit what is being worked on, picked from the Kali guide.
+    let briefs = match role {
+        Role::Operator => tool_briefs(deck, c)?,
+        _ => String::new(),
+    };
     if role == Role::Operator {
         system += &deck_core::verify::brief(&deck.store, c, &deck_core::deck::today())?;
     }
     // `shorten` adds a short note where it cuts, so leave room for that too.
-    let mut prompt = state_text(deck, c, provider.context_budget().min(60_000) - guide.len() - 64)?;
+    let mut prompt = state_text(deck, c, provider.context_budget().min(60_000) - guide.len() - briefs.len() - 64)?;
+    prompt += &briefs;
     prompt += &guide;
     if role != Role::Writer
         && let Some(schema) = schema(role)
