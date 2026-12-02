@@ -537,6 +537,7 @@ pub fn call(paths: &Paths, command: &str, args: &Value, local: bool) -> Result<V
             Ok(guard.status())
         }
         "guard_dismiss" => {
+            local_only()?;
             guard.dismiss(id_arg(args)?);
             Ok(guard.status())
         }

@@ -143,7 +143,8 @@ Built in `crates/service/src/guard/artex.rs` and `ui/src/components/ArtexDefende
 - The brief has a fixed scope and rules text (this machine only, read-only, never the source address),
   the rule name, the alert time, the typed facts, and fixed questions per rule. The `Fact` type has no text
   variant, so file names, display lines and anything typed cannot reach it (tested).
-- All `artex_*` commands that start, stop or send are refused from paired machines; the voice cannot click
+- All `artex_*` commands that start, stop or send, and all guard commands that change something (dismiss
+  included), are refused from paired machines; the voice cannot click
   (R9).
 
 ### 5. ARTEX's own web UI (findings)
@@ -187,8 +188,11 @@ What the launch **cannot** fix: the CSRF and the Host check are in ARTEX's code.
    ../../docs/security/artex-csrf-host.patch`, then rebuild with its `build.sh`). The cookie then counts only
    for `GET`/`HEAD`; with `ARTEX_ALLOWED_HOSTS` set, other `Host` values get 421 and state-changing requests
    that a browser marks as cross-origin or cross-site (`Origin`, `Sec-Fetch-Site`) get 403. It includes Go
-   tests (`server/hostguard_test.go`). **Not compiled or run here: there is no Go toolchain on this
-   machine.** Run `go test ./server -run 'HostGuard|CookieOnly'` after applying.
+   tests (`server/hostguard_test.go`). Checked here in a scratch copy of 06b36d7 with
+   `~/.local/opt/go` (go 1.27.4, offline): the new tests and the whole `server` package pass. The web UI
+   sends `Authorization: Bearer` with every non-GET request (`web/src/lib/api.ts:129-135`, `:464`, `:914`,
+   `:1174`, `:1272`), so it does not need the cookie for writes. An ARTEX self-update from its page replaces
+   the patched binary: apply the patch again after updating.
 2. Do not log in to ARTEX in the browser you use for challenges; log out (clears the cookie) when done.
 3. Run ARTEX only in a VM, as its own documentation recommends.
 

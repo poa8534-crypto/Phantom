@@ -202,7 +202,7 @@ fn artex_answering_without_a_token_is_raised_and_401_is_fine() {
 #[test]
 fn paired_machines_cannot_change_the_guard() {
     let paths = Paths { data: temp(), home: temp(), project: temp() };
-    for command in ["guard_accept_changes", "guard_fix_permissions"] {
+    for command in ["guard_accept_changes", "guard_fix_permissions", "guard_dismiss"] {
         assert!(call(&paths, command, &json!({}), false).is_err(), "{command}");
     }
 }
@@ -249,6 +249,7 @@ fn the_brief_holds_only_phantoms_own_facts_and_targets_only_this_machine() {
             }
         }
         assert!(brief.contains("read-only"));
+        assert!(brief.contains(artex::DATA_NOT_INSTRUCTIONS));
     }
     // Every rule has its own fixed questions.
     for rule in [Rule::FailedUnlocks, Rule::ToolDefinitionChanged, Rule::ScriptChanged, Rule::FolderPermissions, Rule::ArtexUnauthenticated] {
