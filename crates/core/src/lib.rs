@@ -5,6 +5,7 @@ pub mod cache;
 pub mod deck;
 pub mod flags;
 pub mod kits;
+pub mod listeners;
 pub mod llm;
 pub mod memory;
 pub mod process;
