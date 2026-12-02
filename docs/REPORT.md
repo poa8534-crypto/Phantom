@@ -72,6 +72,19 @@ and `Service::report_ai`:
 
 First real run (2 Dec 2026, 3 findings, 3 steps): accepted at the first try, 2 charts, 2 pages, score 100, 16 s.
 
+### Local models
+
+The same pipeline runs on Qwen or Inkling (the runner chosen in the right bar). Differences:
+
+* The server enforces the spec's JSON schema while the model writes (`response_format` `json_schema`, strict), so the
+  reply is always parseable and every field is present (a field that does not apply is the empty string). Claude
+  cannot be constrained this way; it relies on the checks and the retry.
+* Nothing leaves the computer, so it is allowed for engagements and in Offline mode.
+* The look-at-page-1 step sends the page image to the local model's vision projector.
+
+Measurements for a local model are in `docs/research/` (method, raw runs, results). Wording used there: the model
+*designs* the report, a validator *checks* it, Phantom *draws* it. The model does not draw the charts.
+
 ### How it improves, and why it is not "training"
 
 No model is trained here. Fine-tuning needs a dataset of good reports we do not have, and the local GPU is already

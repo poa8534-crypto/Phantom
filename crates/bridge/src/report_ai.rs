@@ -66,7 +66,7 @@ pub fn schema() -> Value {
             "chart": one_of(&charts), "series": one_of(&series), "caption": text,
             "order": one_of(&["", "severity", "id"]), "source": one_of(&["", "runs", "flags"])}});
     json!({"type": "object", "additionalProperties": false, "required": ["title", "subtitle", "sections"],
-        "properties": {"title": text, "subtitle": text, "sections": {"type": "array", "items": section, "maxItems": 9}}})
+        "properties": {"title": text, "subtitle": text, "sections": {"type": "array", "items": section, "minItems": 3, "maxItems": 9}}})
 }
 
 pub fn system() -> String {
@@ -373,6 +373,15 @@ mod tests {
         s["sections"][1]["series"] = json!("nope");
         assert!(check(&s, &facts()).join("|").contains("not offered"));
         assert!(check(&json!({"sections": 3}), &facts())[0].contains("list"));
+    }
+
+    #[test]
+    fn the_schema_cannot_be_satisfied_by_an_empty_report() {
+        // Found in the first measurement: without a minimum the constrained model chose the shortest valid answer, [].
+        let schema = schema();
+        assert_eq!(schema["properties"]["sections"]["minItems"], 3);
+        let section = &schema["properties"]["sections"]["items"];
+        assert_eq!(section["required"].as_array().unwrap().len(), section["properties"].as_object().unwrap().len());
     }
 
     #[test]

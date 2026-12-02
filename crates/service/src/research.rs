@@ -194,7 +194,11 @@ fn report_research() {
             }
             for run in 0..runs {
                 let mut line = match cond {
-                    "baseline_html" => baseline_html(&service, provider, &facts, &lock(&service.deck).paths.data.clone().join("outputs")),
+                    "baseline_html" => {
+                        // The folder is read first: holding the deck lock while the model is asked would deadlock.
+                        let folder = lock(&service.deck).paths.data.join("outputs");
+                        baseline_html(&service, provider, &facts, &folder)
+                    }
                     "full_pipeline" => {
                         let started = Instant::now();
                         let r = service.report_ai(&json!({"id": id, "model": provider.name()}));
