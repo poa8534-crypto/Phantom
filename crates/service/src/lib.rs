@@ -2,6 +2,7 @@
 //! calls the same actions on another machine through `remote`.
 
 mod agents;
+pub mod auth;
 pub mod remote;
 mod terminals;
 
@@ -38,6 +39,8 @@ pub struct Service {
     next_terminal: AtomicU64,
     /// Whether connected machines may open terminals here.
     pub remote_terminal: AtomicBool,
+    /// The app lock; see `auth`.
+    auth: Arc<auth::Auth>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -72,8 +75,11 @@ fn http_request(args: &Value) -> Result<bridge::web::HttpRequest> {
 }
 
 impl Service {
+    /// Opens locked: nothing runs until the passphrase is given (or set, on first run).
     pub fn open(paths: Paths) -> Result<Self> {
+        let auth = Arc::new(auth::Auth::open(paths.home.join(".config/ctfdeck"), paths.data.clone()));
         Ok(Self {
+            auth,
             deck: Mutex::new(Deck::open(paths)?),
             model: Mutex::new(Keeper::new()),
             answering: Mutex::default(),
@@ -429,6 +435,11 @@ impl Service {
     /// Carry out one action. `local_paths` allows reading a file named by path,
     /// which only the machine itself may do.
     pub fn call(&self, command: &str, args: &Value, local_paths: bool, emit: &Emit) -> Result<Value> {
+        // The app lock: refused while locked, and nothing more is sent out once it locks.
+        if let Some(reply) = self.auth.gate(command, args, local_paths) {
+            return reply;
+        }
+        let emit = &|event: &str, payload: Value| if !self.auth.is_locked() { emit(event, payload) };
         match command {
             "workspace" => bridge::workspace(&lock(&self.deck)),
             "create_challenge" => {
@@ -561,7 +572,7 @@ mod tests {
     fn cancelling_a_reply_reaches_it_and_never_touches_a_running_tool() {
         let root = std::env::temp_dir().join(format!("deck-cancel-{}", std::process::id()));
         let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
-        let service = Service::open(paths).unwrap();
+        let service = Service::open_unlocked(paths).unwrap();
         let quiet = |_: &str, _: Value| {};
         // Nothing is being written: the command is accepted and does nothing.
         assert!(service.call("cancel_reply", &json!({}), true, &quiet).is_ok());
@@ -583,7 +594,7 @@ mod tests {
     fn a_slow_step_is_stopped_and_says_so() {
         let root = std::env::temp_dir().join(format!("deck-slow-{}", std::process::id()));
         let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
-        let service = Service::open(paths).unwrap();
+        let service = Service::open_unlocked(paths).unwrap();
         let quiet = |_: &str, _: Value| {};
         let made = service
             .call("create_challenge", &json!({"name": "c", "category": "misc", "target": "", "statement": "s"}), true, &quiet)
@@ -610,7 +621,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("deck-fallback-{}", std::process::id()));
         // No server script under this project folder, so neither model can start.
         let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
-        let service = Service::open(paths).unwrap();
+        let service = Service::open_unlocked(paths).unwrap();
         let quiet = |_: &str, _: Value| {};
         let made = service
             .call("create_challenge", &json!({"name": "c", "category": "misc", "target": "", "statement": "s"}), true, &quiet)
@@ -644,7 +655,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("deck-fail-{}", std::process::id()));
         // No server script under this project folder, so the model cannot start.
         let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
-        let service = Service::open(paths).unwrap();
+        let service = Service::open_unlocked(paths).unwrap();
         let quiet = |_: &str, _: Value| {};
         let made = service
             .call("create_challenge", &json!({"name": "c", "category": "misc", "target": "", "statement": "s"}), true, &quiet)
@@ -672,6 +683,32 @@ mod tests {
         let entry = view["timeline"].as_array().unwrap().iter().find(|e| e["action"] == "failed").unwrap();
         assert_eq!(entry["actor"], "analyst");
         assert!(entry["detail"].as_str().unwrap().starts_with("qwen: "), "{entry}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_app_starts_locked_and_refuses_everything_but_the_lock() {
+        let root = std::env::temp_dir().join(format!("deck-locked-{}", std::process::id()));
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        assert!(service.is_locked());
+        for command in ["workspace", "ask", "run", "doctor", "term_open", "fetch_url", "backup", "stop"] {
+            let e = service.call(command, &json!({}), true, &quiet).unwrap_err().to_string();
+            assert!(e.starts_with("locked:"), "{command}: {e}");
+        }
+        let s = service.call("set_passphrase", &json!({"passphrase": "correct horse"}), true, &quiet).unwrap();
+        assert_eq!(s["state"], "unlocked");
+        assert!(service.call("workspace", &json!({}), true, &quiet).is_ok());
+        // Once locked, a task still running sends nothing more to the window.
+        let sent = std::sync::atomic::AtomicUsize::new(0);
+        let count = |_: &str, _: Value| {
+            sent.fetch_add(1, Ordering::SeqCst);
+        };
+        service.lock_now("test");
+        assert!(service.call("workspace", &json!({}), true, &count).is_err());
+        assert_eq!(sent.load(Ordering::SeqCst), 0);
+        assert!(root.join(".config/ctfdeck/auth.hash").is_file());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

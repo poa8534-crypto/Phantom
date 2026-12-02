@@ -20,7 +20,7 @@ fn main() -> deck_core::Result<()> {
     if paths.data.ends_with(".local/share/ctfdeck") {
         return Err("set CTFDECK_DATA to a throwaway folder".into());
     }
-    let service = Service::open(paths)?;
+    let service = Service::open_unlocked(paths)?;
     let call = |command: &str, args: Value| service.call(command, &args, true, &|_, _| {});
     for role in ["analyst", "planner", "operator", "writer"] {
         call("set_route", json!({"role": role, "model": model}))?;
