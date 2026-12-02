@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArtexDefender } from './ArtexDefender';
 import { ACTION_LABEL, actionsFor, sortAlerts, timeOf, type GuardAction, type GuardStatus } from '../security/guard';
 
 const guardCall = <T,>(command: string, args: Record<string, unknown> = {}) => invoke<T>('call', { command, args });
@@ -16,6 +17,8 @@ export function SecurityGuard() {
   const [status, setStatus] = useState<GuardStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
+  // undefined: closed; null: self-test; a number: investigate that alert.
+  const [artexFor, setArtexFor] = useState<number | null | undefined>(undefined);
   const seen = useRef(new Set<number>());
 
   const refresh = useCallback((command = 'guard_status', args: Record<string, unknown> = {}) => {
@@ -68,6 +71,9 @@ export function SecurityGuard() {
               <button type="button" className="underline" onClick={() => refresh('guard_scan')}>
                 Check now
               </button>
+              <button type="button" className="underline" onClick={() => setArtexFor(null)}>
+                Self-test with ARTEX
+              </button>
               <button type="button" onClick={() => setOpen(false)} aria-label="Close">
                 <X className="w-4 h-4" />
               </button>
@@ -106,10 +112,20 @@ export function SecurityGuard() {
                     {ACTION_LABEL[action]}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className="px-2 py-1 rounded-lg border border-red-400/60 hover:bg-red-500/10"
+                  onClick={() => setArtexFor(a.id)}
+                >
+                  Investigate with ARTEX
+                </button>
               </div>
             </div>
           ))}
         </div>
+      )}
+      {artexFor !== undefined && (
+        <ArtexDefender alertId={artexFor} artex={status?.artex} onClose={() => setArtexFor(undefined)} />
       )}
     </>
   );

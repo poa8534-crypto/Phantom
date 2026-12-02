@@ -128,6 +128,24 @@ worked around. **Phantom's approvals do not cover what ARTEX does inside itself.
    runs commands.
 4. Automatic responses never involve ARTEX.
 
+Built in `crates/service/src/guard/artex.rs` and `ui/src/components/ArtexDefender.tsx`:
+
+- **Investigate with ARTEX** (on each alert) and **Self-test with ARTEX** (in the security panel) open a
+  dialog with the warning and the brief. Nothing starts when it opens. Then, each a separate click:
+  **Start ARTEX and open its page** (`scripts/artex.sh` in its own process group; console output, including
+  the first-run setup token, in `<data>/artex-launch.log`, 0600), **Copy brief**, **Stop ARTEX** (SIGTERM to
+  the group so the script stops its database, SIGKILL after 10 s; only an ARTEX that Phantom started).
+- ARTEX can take a task programmatically (`POST /api/tasks` with a JWT), but only after a login with the
+  owner's ARTEX password, which Phantom does not have. So: paste the brief into ARTEX's page, or type the
+  password in the dialog and click **Send as an ARTEX task**. The password is used for that one login and
+  the token for that one request; neither is stored. The task carries ARTEX allow rules for `127.0.0.1` and
+  `localhost` (ARTEX's asset gate then refuses other assets; this is ARTEX's own control, not a sandbox).
+- The brief has a fixed scope and rules text (this machine only, read-only, never the source address),
+  the rule name, the alert time, the typed facts, and fixed questions per rule. The `Fact` type has no text
+  variant, so file names, display lines and anything typed cannot reach it (tested).
+- All `artex_*` commands that start, stop or send are refused from paired machines; the voice cannot click
+  (R9).
+
 ### 5. ARTEX's own web UI (findings)
 
 See "ARTEX web UI" below; it is the largest real exposure found.

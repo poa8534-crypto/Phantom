@@ -550,7 +550,35 @@ pub fn call(paths: &Paths, command: &str, args: &Value, local: bool) -> Result<V
             guard.fix_permissions()?;
             Ok(guard.status())
         }
+        "artex_brief" => {
+            let alert = alert_arg(&guard, args)?;
+            Ok(json!({"brief": artex::brief(alert.as_ref()), "warning": artex::WARNING}))
+        }
+        "artex_start" => {
+            local_only()?;
+            if !artex::artex_binary(paths).is_file() {
+                return Err("ARTEX is not built (third_party/artex-global/artex)".into());
+            }
+            artex::start(paths, &paths.project.join("scripts/artex.sh"), true)
+        }
+        "artex_submit" => {
+            local_only()?;
+            let alert = alert_arg(&guard, args)?;
+            artex::submit(artex::PORT, args["password"].as_str().ok_or("missing `password`")?, alert.as_ref())
+        }
+        "artex_stop" => {
+            local_only()?;
+            Ok(json!({"stopped": artex::stop()}))
+        }
         _ => Err("that action is not available".into()),
+    }
+}
+
+/// The alert named by `alert`, or `None` for a self-test.
+fn alert_arg(guard: &Guard, args: &Value) -> Result<Option<Alert>> {
+    match args["alert"].as_u64() {
+        None => Ok(None),
+        Some(id) => guard.alert(id).map(Some).ok_or_else(|| "that alert is gone".into()),
     }
 }
 

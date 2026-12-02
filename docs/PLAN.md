@@ -89,8 +89,9 @@ Environments
 | Autonomous lab | only pre-authorised operations, only inside an isolated environment |
 
 - [ ] Kill switch that stops everything, a full log, and a time and step limit.
-- [ ] ARTEX marked as an external autonomous engine: separate warning, scope, log and stop button.
+- [x] ARTEX marked as an external autonomous engine: separate warning, scope, log and stop button.
       CTFDeck's approvals do **not** cover what ARTEX does inside itself, and the screen says so.
+      (Defender use only so far: security panel, `docs/SECURITY.md` section 4.)
 
 ## Phase 6: finishing a challenge
 
