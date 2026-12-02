@@ -65,7 +65,7 @@ export function ControlModal({ open, onClose, local, onAsk }: Props) {
           </button>
         </div>
         <p className="text-slate-500">
-          Show the assistant an app. It may suggest one click or keystroke, which you approve in the chat. Phantom, Claude and terminals are never touched.
+          Show the assistant an app. It may suggest one action, such as a click or typing into a field, which you approve in the chat. Phantom, Claude and terminals are never touched.
         </p>
         <div className="flex flex-wrap gap-2">
           <select aria-label="App" className={`${field} min-w-[160px]`} value={app} onChange={(e) => setApp(e.target.value)}>
