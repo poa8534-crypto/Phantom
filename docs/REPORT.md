@@ -49,6 +49,48 @@ Measured: with an `<img src="http://...">` in the page, WeasyPrint tried to fetc
 Connection refused" inside the sandbox). That is why the sandbox matters: even if escaping failed, the page could
 not reach the network.
 
+## The model-designed report ("Design with AI")
+
+The standard report above is drawn by fixed code. **Design with AI** (Plan, or automatically at the end of a check)
+lets Claude (Sonnet 5.5) decide the report's layout and wording. Pipeline, in `crates/bridge/src/report_ai.rs`
+and `Service::report_ai`:
+
+1. `facts` gathers everything the model may use as JSON: counts, findings (id, severity, who rated it, text,
+   source, short quote) and five ready-made data series (`severity`, `sources`, `tools`, `tool_outcomes`,
+   `tool_seconds`).
+2. The model answers with a **spec**, not HTML: title, subtitle and 4 to 9 sections of kind `text`, `callout`, `chart`
+   (donut, bar, stacked, column, each bound to a series), `findings` or `table`.
+3. `check` rejects a spec that names an unknown chart or series, draws a chart for an empty series, cites a finding
+   that does not exist (`[F9]`) or writes a number that is not in the facts (counts, ids, quoted text and the
+   percentage shares of each series are allowed). The model gets the list of problems and one more try.
+4. `render` draws the page. Words are escaped; chart numbers come from the facts, never from the spec.
+5. The model is shown page 1 as an image and may revise the spec once; a revision is used only if it passes `check`.
+6. `score` rates the result 0 to 100 from plain checks (summary first and short, findings listed, two charts when
+   there is data, at most 8 pages, says how sure it is, no problems left) and appends it to
+   `outputs/reports/scores.jsonl`. If the model never delivers a usable spec, the standard report is made and the
+   fallback is logged with the problems.
+
+First real run (2 Dec 2026, 3 findings, 3 steps): accepted at the first try, 2 charts, 2 pages, score 100, 16 s.
+
+### How it improves, and why it is not "training"
+
+No model is trained here. Fine-tuning needs a dataset of good reports we do not have, and the local GPU is already
+filled by one Qwen or Inkling at a time. What does improve it, with no extra disk space:
+
+* **Your ratings.** Thumbs up on a report in Outputs saves its spec to `outputs/report-examples/` (newest ten kept);
+  the two newest are shown to the model as style examples in the next request. Thumbs down is only logged.
+* **The score log.** `scores.jsonl` makes a change measurable: change the prompt or the checks, run the same data,
+  compare scores.
+* **The repair loop and the look-at-your-own-page pass** (steps 3 and 5) fix most mistakes inside one run.
+
+If a dataset of good reports is collected later (your rated specs are exactly that), it could be used to fine-tune
+a small local model so the report can be made without sending facts out. That is a separate project.
+
+### Privacy
+
+The model-designed report sends the recorded facts (findings, quotes, command names, the target address) to Claude.
+It is refused for engagements and in Offline mode (`must_stay_local`); the standard report never leaves the machine.
+
 ## Honesty rules (the part that matters most)
 
 * **Only recorded facts are charted.** A finding exists only with a source and a quote copied from that source
@@ -76,8 +118,9 @@ not reach the network.
 | File | Role |
 |---|---|
 | `crates/bridge/src/report.rs` | HTML, charts, sandboxed conversion, listing |
+| `crates/bridge/src/report_ai.rs` | facts, spec, checks, drawing, score, style examples |
 | `crates/core/src/store.rs` | `severity`, `severity_by` on findings; `set_severity` |
-| `crates/service/src/lib.rs` | commands `report_pdf`, `reports`, `open_report`, `set_severity` |
+| `crates/service/src/lib.rs` | commands `report_pdf`, `report_ai`, `rate_report`, `reports`, `open_report`, `set_severity` |
 | `ui/src/components/Outputs.tsx` | the Outputs list in the right bar |
 | `ui/src/components/studio/InvestigationTab.tsx` | the button, the severity selector |
 
@@ -88,7 +131,7 @@ CTFDECK_DEMO_OUT=/tmp/demo.pdf cargo test -p deck-bridge demo_report -- --ignore
 pdftoppm -r 60 -png /tmp/demo.pdf /tmp/pg
 ```
 
-builds a filled demo report. Tests: `cargo test -p deck-bridge report`.
+builds a filled demo report. Tests: `cargo test -p deck-bridge report`. With the real Claude login: `CTFDECK_DEMO_OUT=/tmp/ai.pdf cargo test -p deck-service real_model_report -- --ignored --nocapture`.
 
 ## Needs and limits
 

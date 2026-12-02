@@ -175,6 +175,21 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
           >
             Make PDF report
           </button>
+          <button
+            type="button"
+            className={button}
+            disabled={busy}
+            title="Claude designs the layout and wording; Phantom checks every number against the record and draws the charts. Sends the recorded facts to Claude."
+            onClick={() => onWork(async () => {
+              const r = await api.reportAi(id);
+              window.dispatchEvent(new Event(REPORTS_CHANGED));
+              if (r.fallback) onToast(`The model's design was not usable (${r.problems?.[0] ?? 'unknown'}), so the standard report was made.`);
+              await api.openReport(id, r.name).catch(() => undefined);
+              return null;
+            }, 'Model-designed report made: see Outputs')}
+          >
+            Design with AI
+          </button>
           <button type="button" className={button} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
             Writeup from record
           </button>

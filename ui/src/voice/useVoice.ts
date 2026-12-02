@@ -64,6 +64,10 @@ function bargeForced(): boolean {
 export function useVoice({ onAsk, onNotice, challengeId, messages, working, level, onCancelReply }: Options) {
   const [turn, setTurn] = useState<TurnState>(initialTurn);
   const [heard, setHeard] = useState('');
+  // What is being said aloud right now: the sentences of the current reply, for the subtitles.
+  const [said, setSaid] = useState('');
+  const saidId = useRef(-1);
+  const saidClear = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [bargeIn, setBargeInState] = useState(() => {
     try {
       return localStorage.getItem('ctfdeck.bargeIn') !== '0'; // on unless the owner turned it off
@@ -167,6 +171,10 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     (id: number, text: string) => {
       const m = moodOf(text);
       setMood(m);
+      if (saidClear.current) clearTimeout(saidClear.current);
+      // A new reply starts a new subtitle; later sentences of the same reply follow it, the last two kept.
+      setSaid((old) => (id === saidId.current ? `${old} ${text}`.split(/(?<=[.!?])\s+/).slice(-2).join(' ') : text));
+      saidId.current = id;
       send({ cmd: 'speak', id, text, speed: SPEED[m] * pace.current, pitch: PITCH[m] });
     },
     [send],
@@ -344,6 +352,9 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           break;
         }
         case 'speech_end':
+          // The subtitle stays a moment after the last word, then goes.
+          if (saidClear.current) clearTimeout(saidClear.current);
+          saidClear.current = setTimeout(() => setSaid(''), 3500);
           if (e.interrupted) break; // 'interrupted' already told the turn what happened
           // While the answer is still coming, an acknowledgement ending is not the end of the turn.
           d(waiting.current !== null ? { type: 'filler-end', at } : { type: 'tts-end', at });
@@ -600,6 +611,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     caption: turn.voiceOn && !live ? 'Getting ready… wait a moment' : CAPTIONS[turn.phase],
     live,
     heard,
+    said,
     mic,
     mood,
     alwaysOn,

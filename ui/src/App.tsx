@@ -8,6 +8,7 @@ import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
 import { firstToday, launchGreeting, partOfDay } from './greeting';
 import { Sidebar } from './components/Sidebar';
+import { Subtitles } from './components/Subtitles';
 import { Outputs, REPORTS_CHANGED } from './components/Outputs';
 import { AgentsMap, nodesOf } from './components/AgentsMap';
 import { UtilBar, UTIL_WIDTH } from './components/UtilBar';
@@ -379,12 +380,19 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     (async () => {
       try {
         const r = await api.investigate(activeId0, 'analyst');
-        // The report is written while this is said.
-        const made = await api.reportPdf(activeId0).then(() => true).catch(() => false);
-        if (made) window.dispatchEvent(new Event(REPORTS_CHANGED));
+        // The report is designed by the model while this is said, and appears under Outputs when it is done.
+        const asked = api
+          .reportAi(activeId0)
+          .catch(() => api.reportPdf(activeId0)) // offline, or no Claude: the standard report
+          .then(() => {
+            window.dispatchEvent(new Event(REPORTS_CHANGED));
+            showToast('The PDF report is ready under Outputs');
+          })
+          .catch((e) => showToast(`The report could not be made: ${e}`));
+        void asked;
         const found = r.challenge.findings.slice(-3).map((f) => f.text.replace(/\s+/g, ' ').slice(0, 140));
         const line = found.length
-          ? `The check is finished. I recorded ${r.challenge.findings.length} finding${r.challenge.findings.length > 1 ? 's' : ''}. ${found[0]}. ${made ? 'The PDF report is ready under Outputs. ' : ''}Shall we go through them?`
+          ? `The check is finished. I recorded ${r.challenge.findings.length} finding${r.challenge.findings.length > 1 ? 's' : ''}. ${found[0]}. I am writing the PDF report now; it will show up under Outputs. Shall we go through them?`
           : 'The check is finished, and nothing solid came out of it. The record is in Plan.';
         replaceChallengeInState(r.challenge);
         setActiveTab('investigate');
@@ -404,7 +412,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     return () => window.removeEventListener('keydown', onKey);
   }, [voice]);
 
-  useOverlay(voice.voiceOn, { state: voice.orbState, caption: voice.caption, text: voice.heard || undefined, mood: voice.mood });
+  useOverlay(voice.voiceOn, { state: voice.orbState, caption: voice.caption, text: voice.said || voice.heard || undefined, mood: voice.mood });
 
   /** Anything that runs tools: show the terminal, live output and Stop. */
   const runTool = async (action: () => Promise<Challenge>, done: string, inline = false) => {
@@ -814,6 +822,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       )}
       </div>
 
+      <Subtitles on={voice.voiceOn} heard={voice.heard} said={voice.said} />
       <VoiceStage
         mode={stageMode}
         state={stageState}

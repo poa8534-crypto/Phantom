@@ -5,6 +5,7 @@ pub mod artifact;
 pub mod decode;
 pub mod investigate;
 pub mod report;
+pub mod report_ai;
 pub mod web;
 
 use deck_core::llm::{Provider, Request};

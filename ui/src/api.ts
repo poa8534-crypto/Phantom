@@ -86,6 +86,8 @@ export interface ReportFile {
 
 export const api = {
   reportPdf: (id: string) => call<{ name: string; reports: ReportFile[] }>('report_pdf', { id }),
+  reportAi: (id: string) => call<{ name: string; fallback: boolean; problems?: string[]; score?: { score: number }; reports: ReportFile[] }>('report_ai', { id }),
+  rateReport: (id: string, name: string, good: boolean) => call<null>('rate_report', { id, name, good }),
   reports: (id: string) => call<{ reports: ReportFile[] }>('reports', { id }),
   openReport: (id: string, name: string) => call<null>('open_report', { id, name }),
   setSeverity: (id: string, finding: number, severity: string) => call<Challenge>('set_severity', { id, finding, severity }),

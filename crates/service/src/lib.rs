@@ -97,6 +97,104 @@ impl Service {
         lock(&self.deck).paths.data.clone()
     }
 
+    /// Ask Claude for a report spec, check it, draw it, let it look at its own page once, keep the better one.
+    fn report_ai(&self, args: &Value) -> Result<Value> {
+        let _turn = self.claim()?;
+        let id = text(args, "id")?;
+        self.stop.store(false, Ordering::SeqCst);
+        let (c, facts, examples) = {
+            let deck = lock(&self.deck);
+            let c = bridge::challenge(&deck, id)?;
+            if bridge::investigate::must_stay_local(&deck, &c)? {
+                return Err("this work must stay on your computer: the model-designed report sends the recorded facts to Claude. Use the standard report.".into());
+            }
+            deck.store.audit(c.id, "you", "asked the model to design a report", "recorded facts sent to Claude")?;
+            let facts = bridge::report_ai::facts(&deck, &c)?;
+            let examples = bridge::report_ai::examples(&deck, 2);
+            (c, facts, examples)
+        };
+        let ask = |prompt: String, image: Option<Vec<u8>>| -> Result<String> {
+            let request = Request {
+                system: bridge::report_ai::system(),
+                prompt,
+                image,
+                schema: None,
+                cancel: self.stop.clone(),
+                web: false,
+                model: Some(deck_core::llm::SONNET),
+            };
+            self.ask_model(Provider::Claude, &request, &mut |_| {})
+        };
+        // Up to two tries: the second one is told exactly what was wrong with the first.
+        let mut problems: Vec<String> = Vec::new();
+        let mut accepted: Option<Value> = None;
+        for _ in 0..2 {
+            let reply = ask(bridge::report_ai::prompt(&facts, &examples, &problems), None)?;
+            match bridge::report_ai::parse(&reply) {
+                Ok(spec) => {
+                    problems = bridge::report_ai::check(&spec, &facts);
+                    if problems.is_empty() {
+                        accepted = Some(spec);
+                        break;
+                    }
+                }
+                Err(e) => problems = vec![e],
+            }
+        }
+        let deck = lock(&self.deck);
+        let base = format!("report-{}", bridge::report::stamp());
+        let Some(mut spec) = accepted else {
+            // The model did not deliver a usable design: the standard report is made instead, and says so.
+            let name = bridge::report::make(&deck, &c)?;
+            bridge::report_ai::log_score(&deck, &json!({"report": name, "mode": "fallback", "problems": problems, "at": deck_core::store::now()}))?;
+            return Ok(json!({"name": name, "fallback": true, "problems": problems, "reports": Self::report_rows(bridge::report::list(&deck, c.id)?)}));
+        };
+        let mut name = bridge::report::make_from(&deck, &c, &bridge::report_ai::render(&deck, &c, &spec, &facts)?, &base)?;
+        // The model looks at page one of what it designed, once, and may revise.
+        let folder = bridge::report::folder(&deck, c.id)?;
+        let jpeg = std::process::Command::new("pdftoppm")
+            .args(["-jpeg", "-r", "60", "-f", "1", "-l", "1", "-singlefile"])
+            .arg(folder.join(&name))
+            .arg(folder.join(format!("{base}-look")))
+            .status()
+            .ok()
+            .filter(|s| s.success())
+            .and_then(|_| std::fs::read(folder.join(format!("{base}-look.jpg"))).ok());
+        let _ = std::fs::remove_file(folder.join(format!("{base}-look.jpg")));
+        let mut reviewed = false;
+        if let Some(jpeg) = jpeg {
+            drop(deck);
+            let again = ask(
+                format!(
+                    "{}\n## Page 1 of the report you designed is attached. Look at it. If the layout has a real problem (a missing summary, a chart that does not help, a wall of text), answer with a revised spec; if it is good, answer with the same spec.\n## Your spec\n{}\n",
+                    bridge::report_ai::prompt(&facts, &[], &[]),
+                    spec
+                ),
+                Some(jpeg),
+            );
+            let deck = lock(&self.deck);
+            if let Ok(reply) = again
+                && let Ok(revised) = bridge::report_ai::parse(&reply)
+                && revised != spec
+                && bridge::report_ai::check(&revised, &facts).is_empty()
+            {
+                let html = bridge::report_ai::render(&deck, &c, &revised, &facts)?;
+                let _ = std::fs::remove_file(folder.join(&name));
+                name = bridge::report::make_from(&deck, &c, &html, &base)?;
+                spec = revised;
+                reviewed = true;
+            }
+        }
+        let deck = lock(&self.deck);
+        let pages = std::process::Command::new("pdfinfo").arg(folder.join(&name)).output().ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("Pages:").and_then(|n| n.trim().parse().ok())))
+            .unwrap_or(0);
+        let score = bridge::report_ai::score(&spec, &facts, &[], pages);
+        std::fs::write(folder.join(name.replace(".pdf", ".spec.json")), serde_json::to_string_pretty(&spec)?)?;
+        bridge::report_ai::log_score(&deck, &json!({"report": name, "mode": "model", "revised_after_looking": reviewed, "score": score, "at": deck_core::store::now()}))?;
+        Ok(json!({"name": name, "fallback": false, "score": score, "reports": Self::report_rows(bridge::report::list(&deck, c.id)?)}))
+    }
+
     fn report_rows(list: Vec<(String, u64, i64)>) -> Vec<Value> {
         list.into_iter().map(|(name, bytes, at)| json!({"name": name, "bytes": bytes, "at": at})).collect()
     }
@@ -655,6 +753,22 @@ impl Service {
                 };
                 Ok(json!({"name": name, "reports": Self::report_rows(list)}))
             }
+            // The model designs the report; this program checks it against the facts and draws it.
+            "report_ai" => self.report_ai(args),
+            // Your verdict on a report. A good one becomes a style example for the next; both are logged.
+            "rate_report" => {
+                let deck = lock(&self.deck);
+                let c = bridge::challenge(&deck, text(args, "id")?)?;
+                let name = text(args, "name")?;
+                bridge::report::path_of(&deck, c.id, name)?;
+                let good = args["good"] == true;
+                let spec = bridge::report::folder(&deck, c.id)?.join(name.replace(".pdf", ".spec.json"));
+                if good && let Ok(raw) = std::fs::read_to_string(&spec) {
+                    bridge::report_ai::save_example(&deck, name.trim_end_matches(".pdf"), &serde_json::from_str(&raw)?)?;
+                }
+                bridge::report_ai::log_score(&deck, &json!({"report": name, "rated": if good { "good" } else { "bad" }, "at": deck_core::store::now()}))?;
+                Ok(Value::Null)
+            }
             "reports" => {
                 let deck = lock(&self.deck);
                 let c = bridge::challenge(&deck, text(args, "id")?)?;
@@ -744,6 +858,55 @@ mod tests {
         *lock(&service.reply_cancel) = Some(flag2.clone());
         service.call("stop", &json!({}), true, &quiet).unwrap();
         assert!(flag2.load(Ordering::SeqCst) && service.stop.load(Ordering::SeqCst));
+    }
+
+    fn with_findings(name: &str) -> (std::path::PathBuf, Service, String) {
+        let root = std::env::temp_dir().join(format!("deck-{name}-{}", std::process::id()));
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let service = Service::open_unlocked(paths).unwrap();
+        let quiet = |_: &str, _: Value| {};
+        let made = service.call("create_challenge", &json!({"name": "site", "category": "web", "target": "http://10.0.0.5", "statement": "s"}), true, &quiet).unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+        {
+            let deck = lock(&service.deck);
+            let c = bridge::challenge(&deck, &id).unwrap();
+            for (t, src, q) in [("Admin panel reachable without login", "run:1", "GET /admin 200"), ("Server header shows nginx 1.18.0", "run:1", "Server: nginx/1.18.0"), ("Directory listing on /backup/", "run:2", "Index of /backup")] {
+                deck.store.add_finding(c.id, t, src, q).unwrap();
+            }
+            let first = deck.store.findings(c.id).unwrap()[0].id;
+            deck.store.set_severity(c.id, first, "high", "you").unwrap();
+            for cmd in ["curl -sS -i http://10.0.0.5", "nmap -sV 10.0.0.5", "ffuf -u http://10.0.0.5/FUZZ -w w"] {
+                deck.store.add_run(&deck_core::store::NewRun { challenge: c.id, command: cmd, exit_code: Some(0), preview: "", output_file: None, cached: false, duration_ms: 3000 }).unwrap();
+            }
+        }
+        (root, service, id)
+    }
+
+    #[test]
+    fn the_model_designed_report_is_refused_when_the_work_must_stay_local() {
+        let (root, service, id) = with_findings("ai-local");
+        let quiet = |_: &str, _: Value| {};
+        service.call("update_challenge", &json!({"id": id, "patch": {"kind": "engagement"}}), true, &quiet).unwrap();
+        let err = service.call("report_ai", &json!({"id": id}), true, &quiet).unwrap_err().to_string();
+        assert!(err.contains("stay on your computer"), "{err}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Uses the real Claude login: `cargo test -p deck-service real_model_report -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_model_report() {
+        let (root, service, id) = with_findings("ai-real");
+        let quiet = |_: &str, _: Value| {};
+        let r = service.call("report_ai", &json!({"id": id}), true, &quiet).unwrap();
+        println!("{}", serde_json::to_string_pretty(&r).unwrap());
+        if let Some(out) = std::env::var_os("CTFDECK_DEMO_OUT") {
+            let deck = lock(&service.deck);
+            let c = bridge::challenge(&deck, &id).unwrap();
+            let path = bridge::report::path_of(&deck, c.id, r["name"].as_str().unwrap()).unwrap();
+            std::fs::copy(path, out).unwrap();
+        }
+        assert!(r["name"].as_str().unwrap().ends_with(".pdf"));
     }
 
     #[test]

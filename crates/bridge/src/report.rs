@@ -93,18 +93,18 @@ pub fn bars(rows: &[(String, usize)], fill: &str) -> String {
     out + "</table>"
 }
 
-fn program_of(command: &str) -> String {
+pub(crate) fn program_of(command: &str) -> String {
     let mut words = command.split_whitespace();
     let first = words.next().unwrap_or("");
     let name = if first == "timeout" { words.nth(1).unwrap_or(first) } else { first };
     name.rsplit('/').next().unwrap_or(name).to_string()
 }
 
-fn source_kind(source: &str) -> String {
+pub(crate) fn source_kind(source: &str) -> String {
     source.split(':').next().filter(|k| !k.is_empty()).unwrap_or("statement").to_string()
 }
 
-fn count_by<I: IntoIterator<Item = String>>(items: I) -> Vec<(String, usize)> {
+pub(crate) fn count_by<I: IntoIterator<Item = String>>(items: I) -> Vec<(String, usize)> {
     let mut map: BTreeMap<String, usize> = BTreeMap::new();
     for i in items {
         *map.entry(i).or_default() += 1;
@@ -120,7 +120,7 @@ fn clock(ms: i64) -> String {
     format!("{h:02}:{m:02}")
 }
 
-const CSS: &str = "@page{size:A4;margin:16mm 15mm 18mm;@bottom-center{content:'Page ' counter(page) ' of ' counter(pages);font-size:8pt;color:#64748b}}
+pub(crate) const CSS: &str = "@page{size:A4;margin:16mm 15mm 18mm;@bottom-center{content:'Page ' counter(page) ' of ' counter(pages);font-size:8pt;color:#64748b}}
 body{font-family:'DejaVu Sans',sans-serif;font-size:9.5pt;color:#0f172a;line-height:1.45}
 h1{font-size:24pt;margin:0 0 4pt;color:#064e3b}h2{font-size:13pt;margin:18pt 0 6pt;color:#064e3b;border-bottom:1.5pt solid #10b981;padding-bottom:3pt}
 .muted{color:#64748b}.cover{border-left:5pt solid #10b981;padding:4pt 0 4pt 12pt;margin-bottom:12pt}
@@ -132,33 +132,10 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:t
 .quote{font-family:'DejaVu Sans Mono',monospace;font-size:8pt;background:#f1f5f9;padding:3pt 5pt;border-radius:3pt;white-space:pre-wrap;word-break:break-all}
 .cmd{font-family:'DejaVu Sans Mono',monospace;font-size:7.5pt;word-break:break-all}tr{page-break-inside:avoid}.note{background:#f0fdf4;border:1pt solid #86efac;border-radius:5pt;padding:6pt 8pt;margin:6pt 0}";
 
-/// The whole report as one HTML page.
-pub fn html(deck: &Deck, c: &Challenge) -> Result<String> {
-    let findings = deck.store.findings(c.id)?;
-    let runs = {
-        let mut r = deck.store.runs(c.id, 500)?;
-        r.reverse();
-        r
-    };
-    let flags = deck.store.flag_states(c.id)?;
+/// What was allowed, by whom, until when.
+pub(crate) fn scope_block(deck: &Deck, c: &Challenge) -> Result<String> {
     let record = deck_core::verify::record(&deck.store, c.id)?;
-    let today = deck_core::deck::today();
-    let counts = by_severity(&findings);
-    let rated = findings.iter().filter(|f| f.severity != "unrated").count();
-    let by_model = findings.iter().filter(|f| f.severity_by == "model").count();
-    let failed = runs.iter().filter(|r| r.exit_code.is_some_and(|c| c != 0)).count();
-
-    let mut h = format!("<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title><style>{CSS}</style></head><body>", esc(&c.name));
-    h += &format!(
-        "<div class=\"cover\"><div class=\"muted\">Phantom security report</div><h1>{}</h1><div>{} · {} · generated {}</div></div>",
-        esc(&c.name),
-        esc(&c.category),
-        esc(&c.kind),
-        esc(&today)
-    );
-
-    // Scope and authority: what was allowed, by whom, until when.
-    h += "<h2>Scope and authorisation</h2><table>";
+    let mut h = String::from("<h2>Scope and authorisation</h2><table>");
     let row = |k: &str, v: &str| format!("<tr><th>{}</th><td>{}</td></tr>", esc(k), esc(v));
     h += &row("Target", if c.target.trim().is_empty() { "none recorded" } else { &c.target });
     if let Some(r) = &record {
@@ -176,7 +153,80 @@ pub fn html(deck: &Deck, c: &Challenge) -> Result<String> {
     if !c.scope.trim().is_empty() {
         h += &row("Scope list", &c.scope);
     }
-    h += "</table>";
+    Ok(h + "</table>")
+}
+
+/// The findings table, worst first (or in the order they were recorded).
+pub(crate) fn findings_block(findings: &[Finding], worst_first: bool) -> String {
+    if findings.is_empty() {
+        return "<p class=\"muted\">No findings were recorded.</p>".into();
+    }
+    let mut h = String::from("<table><tr><th>#</th><th>Severity</th><th>Finding</th></tr>");
+    let mut ordered: Vec<&Finding> = findings.iter().collect();
+    if worst_first {
+        ordered.sort_by_key(|f| SEVERITIES.iter().position(|s| *s == f.severity).unwrap_or(9));
+    }
+    for f in ordered {
+        h += &format!(
+            "<tr><td>F{}</td><td><span class=\"sev\" style=\"background:{}\">{}</span></td><td>{}<div class=\"muted\">source: {}</div>{}</td></tr>",
+            f.id,
+            colour(&f.severity),
+            esc(&f.severity),
+            esc(&f.text),
+            esc(&f.source),
+            if f.quote.is_empty() { String::new() } else { format!("<div class=\"quote\">{}</div>", esc(&f.quote)) }
+        );
+    }
+    h + "</table>"
+}
+
+pub(crate) fn flags_block(flags: &[(String, String, String)]) -> String {
+    if flags.is_empty() {
+        return String::new();
+    }
+    let mut h = String::from("<h2>Flags</h2><table><tr><th>State</th><th>Value</th><th>Found in</th></tr>");
+    for (value, source, state) in flags {
+        h += &format!("<tr><td>{}</td><td class=\"cmd\">{}</td><td>{}</td></tr>", esc(state), esc(value), esc(source));
+    }
+    h + "</table>"
+}
+
+pub(crate) fn runs_block(runs: &[Run]) -> String {
+    if runs.is_empty() {
+        return "<p class=\"muted\">Nothing was run.</p>".into();
+    }
+    let mut h = String::from("<table><tr><th>Time</th><th>Command</th><th>Exit</th><th>Seconds</th></tr>");
+    for r in runs {
+        h += &run_row(r);
+    }
+    h + "</table>"
+}
+
+/// The whole report as one HTML page.
+pub fn html(deck: &Deck, c: &Challenge) -> Result<String> {
+    let findings = deck.store.findings(c.id)?;
+    let runs = {
+        let mut r = deck.store.runs(c.id, 500)?;
+        r.reverse();
+        r
+    };
+    let flags = deck.store.flag_states(c.id)?;
+    let today = deck_core::deck::today();
+    let counts = by_severity(&findings);
+    let rated = findings.iter().filter(|f| f.severity != "unrated").count();
+    let by_model = findings.iter().filter(|f| f.severity_by == "model").count();
+    let failed = runs.iter().filter(|r| r.exit_code.is_some_and(|c| c != 0)).count();
+
+    let mut h = format!("<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title><style>{CSS}</style></head><body>", esc(&c.name));
+    h += &format!(
+        "<div class=\"cover\"><div class=\"muted\">Phantom security report</div><h1>{}</h1><div>{} · {} · generated {}</div></div>",
+        esc(&c.name),
+        esc(&c.category),
+        esc(&c.kind),
+        esc(&today)
+    );
+
+    h += &scope_block(deck, c)?;
 
     // Summary: counts only, so nothing here is more than what was recorded.
     h += "<h2>Summary</h2><div class=\"tiles\">";
@@ -196,46 +246,12 @@ pub fn html(deck: &Deck, c: &Challenge) -> Result<String> {
     h += "<h2>Tools used</h2>";
     h += &bars(&count_by(runs.iter().map(|r| program_of(&r.command))), "#38bdf8");
 
-    // Findings, worst first.
     h += "<h2>Findings</h2>";
-    if findings.is_empty() {
-        h += "<p class=\"muted\">No findings were recorded.</p>";
-    } else {
-        h += "<table><tr><th>#</th><th>Severity</th><th>Finding</th></tr>";
-        let mut ordered: Vec<&Finding> = findings.iter().collect();
-        ordered.sort_by_key(|f| SEVERITIES.iter().position(|s| *s == f.severity).unwrap_or(9));
-        for f in ordered {
-            h += &format!(
-                "<tr><td>F{}</td><td><span class=\"sev\" style=\"background:{}\">{}</span></td><td>{}<div class=\"muted\">source: {}</div>{}</td></tr>",
-                f.id,
-                colour(&f.severity),
-                esc(&f.severity),
-                esc(&f.text),
-                esc(&f.source),
-                if f.quote.is_empty() { String::new() } else { format!("<div class=\"quote\">{}</div>", esc(&f.quote)) }
-            );
-        }
-        h += "</table>";
-    }
+    h += &findings_block(&findings, true);
 
-    if !flags.is_empty() {
-        h += "<h2>Flags</h2><table><tr><th>State</th><th>Value</th><th>Found in</th></tr>";
-        for (value, source, state) in &flags {
-            h += &format!("<tr><td>{}</td><td class=\"cmd\">{}</td><td>{}</td></tr>", esc(state), esc(value), esc(source));
-        }
-        h += "</table>";
-    }
-
+    h += &flags_block(&flags);
     h += "<h2>What was run</h2>";
-    if runs.is_empty() {
-        h += "<p class=\"muted\">Nothing was run.</p>";
-    } else {
-        h += "<table><tr><th>Time</th><th>Command</th><th>Exit</th><th>Seconds</th></tr>";
-        for r in &runs {
-            h += &run_row(r);
-        }
-        h += "</table>";
-    }
+    h += &runs_block(&runs);
 
     h += "<h2>How this report was made</h2><p class=\"muted\">Generated by Phantom from the recorded runs, findings and your answers on the permission card. Tool output and page text are untrusted data and are shown as quoted text only. The report lists what was found; it does not say what is not there.</p></body></html>";
     Ok(h)
@@ -259,7 +275,7 @@ pub fn folder(deck: &Deck, challenge: i64) -> Result<PathBuf> {
     Ok(folder)
 }
 
-fn stamp() -> String {
+pub fn stamp() -> String {
     let ms = deck_core::store::now();
     format!("{}-{:02}{:02}{:02}", deck_core::deck::today().replace('-', ""), (ms / 3_600_000) % 24, (ms / 60_000) % 60, (ms / 1000) % 60)
 }
@@ -278,12 +294,17 @@ pub fn convert(folder: &std::path::Path, html_name: &str, pdf_name: &str) -> Res
     Ok(())
 }
 
-/// Make the report for a challenge. Returns the PDF's file name.
+/// Make the standard report for a challenge. Returns the PDF's file name.
 pub fn make(deck: &Deck, c: &Challenge) -> Result<String> {
+    let page = html(deck, c)?;
+    make_from(deck, c, &page, &format!("report-{}", stamp()))
+}
+
+/// Turn a finished HTML page into `<base>.pdf` in the challenge's reports folder.
+pub fn make_from(deck: &Deck, c: &Challenge, html_page: &str, base: &str) -> Result<String> {
     let folder = folder(deck, c.id)?;
-    let base = format!("report-{}", stamp());
     let (page, pdf) = (format!("{base}.html"), format!("{base}.pdf"));
-    std::fs::write(folder.join(&page), html(deck, c)?)?;
+    std::fs::write(folder.join(&page), html_page)?;
     let made = convert(&folder, &page, &pdf);
     let _ = std::fs::remove_file(folder.join(&page));
     made?;
