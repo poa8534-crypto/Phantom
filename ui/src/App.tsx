@@ -69,6 +69,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const [studioOpen, setStudioOpen] = usePersistentFlag('ctfdeck.studio', window.innerWidth >= 1150);
   const [sidebarWidth, setSidebarWidth] = usePersistentNumber('ctfdeck.sidebarWidth', 264, 200, 400);
   const [studioWidth, setStudioWidth] = usePersistentNumber('ctfdeck.studioWidth', 580, 320, 1400);
+  const [barOpen, setBarOpen] = usePersistentFlag('ctfdeck.bar', true);
   const [studioMax, setStudioMax] = useState(false);
   const [browserRequest, setBrowserRequest] = useState<OpenRequest | null>(null);
   // Panel limits follow the window.
@@ -224,6 +225,19 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     setWorkspace((prev) => (prev ? { ...prev, activeChallengeId: id } : prev));
   };
 
+  /** Archive or delete a chat; the list is replaced by what the backend now holds. */
+  const retire = async (id: string, kind: 'archive' | 'delete') => {
+    try {
+      const state = kind === 'archive' ? await api.archive(id) : await api.remove(id);
+      const wasOpen = !home && activeChallenge?.id === id;
+      setWorkspace((prev) => ({ ...state, activeChallengeId: prev?.activeChallengeId && state.challenges.some((c) => c.id === prev.activeChallengeId) ? prev.activeChallengeId : state.activeChallengeId }));
+      if (wasOpen) setHome(true);
+      showToast(kind === 'archive' ? 'Archived' : 'Deleted');
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
   /** A short, readable title for a challenge quick-started from a question. */
   const titleFromPrompt = (prompt: string) => {
     const words = prompt.trim().split(/\s+/).slice(0, 8).join(' ');
@@ -255,7 +269,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     if (fresh) id = await startChallenge(titleFromPrompt(path.split('/').pop() ?? 'File'), '');
     if (!id) return;
     if (fresh) setHome(false);
-    if (await apply(api.addFile(id, path), 'File examined')) openStudioTab('graphs');
+    if (await apply(api.addFile(id, path), 'File examined')) openStudioTab('investigate');
   };
 
   /** Returns false if it failed, so the question can be put back. */
@@ -518,7 +532,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const studioShown = studioOpen && !home;
   // The right bar stays unless the workbench is expanded, or there is no room for chat, workbench and bar.
   const left = sidebarOpen ? sidebarWidth : 0;
-  const barShown = !studioShown || (!studioMax && windowWidth >= left + 360 + 380 + UTIL_WIDTH);
+  // Opening the left sidebar never takes the right bar away: the workbench gives way instead.
+  const barShown = barOpen && !(studioShown && studioMax);
   const barWidth = barShown ? UTIL_WIDTH : 0;
   const maxStudio = Math.max(320, windowWidth - left - 360 - 8 - barWidth);
   // What is going on right now, in words, for the side card.
@@ -581,6 +596,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         studioOpen={studioOpen && !home}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleStudio={() => setStudioOpen((v) => !v)}
+        barOpen={barOpen}
+        onToggleBar={() => setBarOpen((v) => !v)}
         alwaysOn={voice.alwaysOn}
         wakePhrase={voice.wakePhrase}
         mic={voice.mic}
@@ -596,6 +613,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
             theme={theme}
             width={sidebarWidth}
             onSelectChallenge={handleSelectChallenge}
+            onArchive={(id) => retire(id, 'archive')}
+            onDelete={(id) => retire(id, 'delete')}
             onOpenNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
             onToggleTheme={() => setLight((v) => !v)}
           />

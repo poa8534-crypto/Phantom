@@ -327,9 +327,27 @@ pub fn workspace(deck: &Deck) -> Result<Value> {
     if deck.store.challenges()?.is_empty() {
         deck.store.save_challenge("Practice", "forensics", "Try things out here.")?;
     }
-    let all = deck.store.challenges()?;
+    let mut all = deck.store.visible_challenges()?;
+    if all.is_empty() {
+        // Everything was archived or deleted: keep one to work in.
+        let c = deck.store.save_challenge("Practice", "forensics", "Try things out here.")?;
+        deck.store.set_archived(c.id, false)?;
+        all = deck.store.visible_challenges()?;
+    }
     let views: Result<Vec<Value>> = all.iter().map(|c| view(deck, c)).collect();
     Ok(json!({"activeChallengeId": all.last().map(|c| c.id.to_string()), "challenges": views?}))
+}
+
+/// Hide a challenge from the list (or bring it back). Its work is kept.
+pub fn archive(deck: &Deck, id: &str, archived: bool) -> Result<()> {
+    let c = challenge(deck, id)?;
+    deck.store.set_archived(c.id, archived)
+}
+
+/// Delete a challenge and everything recorded for it.
+pub fn remove(deck: &Deck, id: &str) -> Result<()> {
+    let c = challenge(deck, id)?;
+    deck.store.delete_challenge(c.id)
 }
 
 pub fn create(deck: &Deck, name: &str, category: &str, target: &str, statement: &str) -> Result<String> {

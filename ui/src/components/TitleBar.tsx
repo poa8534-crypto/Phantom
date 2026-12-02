@@ -1,4 +1,4 @@
-import { Copy, Mic, MicOff, Minus, PanelLeft, PanelRight, Square, X } from 'lucide-react';
+import { Copy, Mic, SlidersHorizontal, MicOff, Minus, PanelLeft, PanelRight, Square, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LockButton } from '../auth/LockButton';
@@ -9,6 +9,8 @@ interface TitleBarProps {
   studioOpen: boolean;
   onToggleSidebar: () => void;
   onToggleStudio: () => void;
+  barOpen: boolean;
+  onToggleBar: () => void;
   /** Always listening for the wake phrase. The microphone is open while this is on, so it is shown. */
   alwaysOn?: boolean;
   wakePhrase?: string | null;
@@ -29,7 +31,7 @@ function win(action: (w: ReturnType<typeof getCurrentWindow>) => Promise<unknown
  * The window's own title bar. Drag it to move the window, double-click to
  * maximise. The window has no native frame, so this carries the buttons too.
  */
-export function TitleBar({ title, sidebarOpen, studioOpen, onToggleSidebar, onToggleStudio, alwaysOn, wakePhrase, mic, onToggleAlwaysOn }: TitleBarProps) {
+export function TitleBar({ title, sidebarOpen, studioOpen, onToggleSidebar, onToggleStudio, barOpen, onToggleBar, alwaysOn, wakePhrase, mic, onToggleAlwaysOn }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -112,6 +114,16 @@ export function TitleBar({ title, sidebarOpen, studioOpen, onToggleSidebar, onTo
           </button>
         )}
         <LockButton />
+        <button
+          type="button"
+          onClick={onToggleBar}
+          title={barOpen ? 'Hide the side bar (runner, toolbench)' : 'Show the side bar (runner, toolbench)'}
+          aria-label={barOpen ? 'Hide the side bar' : 'Show the side bar'}
+          aria-pressed={barOpen}
+          className={`${tool} ${barOpen ? 'text-slate-800 dark:text-slate-100' : ''}`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+        </button>
         <button
           type="button"
           onClick={onToggleStudio}

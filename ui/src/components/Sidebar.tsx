@@ -1,4 +1,5 @@
-import { Plus } from 'lucide-react';
+import { Archive, Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import type { Challenge, ThemeMode } from '../types';
 import { flagsToShow } from './barStatus';
 
@@ -8,6 +9,8 @@ interface SidebarProps {
   theme: ThemeMode;
   width: number;
   onSelectChallenge: (id: string) => void;
+  onArchive: (id: string) => void;
+  onDelete: (id: string) => void;
   onOpenNewChallenge: () => void;
   onToggleTheme: () => void;
 }
@@ -19,9 +22,13 @@ export function Sidebar({
   theme,
   width,
   onSelectChallenge,
+  onArchive,
+  onDelete,
   onOpenNewChallenge,
   onToggleTheme,
 }: SidebarProps) {
+  // Deleting asks twice: the first click arms it, the second does it.
+  const [armed, setArmed] = useState<string | null>(null);
   return (
     <nav
       aria-label="Challenges"
@@ -48,8 +55,8 @@ export function Sidebar({
           // As in the right bar: ones you rejected do not count.
           const flags = flagsToShow(c.flags).shown.length;
           return (
+            <div key={c.id} className="group relative" onMouseLeave={() => setArmed((a) => (a === c.id ? null : a))}>
             <button
-              key={c.id}
               type="button"
               onClick={() => onSelectChallenge(c.id)}
               aria-current={active ? 'true' : undefined}
@@ -74,6 +81,23 @@ export function Sidebar({
                 </span>
               </span>
             </button>
+            <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+              {armed === c.id ? (
+                <button type="button" onClick={() => { setArmed(null); onDelete(c.id); }} className="h-6 px-2 rounded-md bg-red-600 text-white text-[11px]">
+                  Delete?
+                </button>
+              ) : (
+                <>
+                  <button type="button" title="Archive" aria-label={`Archive ${c.name}`} onClick={() => onArchive(c.id)} className="h-6 w-6 rounded-md flex items-center justify-center text-slate-500 hover:bg-slate-300/70 dark:hover:bg-white/15">
+                    <Archive className="w-3.5 h-3.5" />
+                  </button>
+                  <button type="button" title="Delete" aria-label={`Delete ${c.name}`} onClick={() => setArmed(c.id)} className="h-6 w-6 rounded-md flex items-center justify-center text-slate-500 hover:text-red-500 hover:bg-slate-300/70 dark:hover:bg-white/15">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+            </div>
           );
         })}
       </div>

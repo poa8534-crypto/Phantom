@@ -1,3 +1,4 @@
+import { launchGreeting } from '../greeting';
 import {
   ArrowUp,
   Camera,
@@ -415,7 +416,7 @@ export function ChatCommandPane({
             <AssistantPresence
               state={orbState}
               // The clean first screen always asks; only real activity (typing, thinking, loading) changes it.
-              caption={isBusy || resolvingApprovalId || prompt.trim() ? orbCaption : 'What are we solving?'}
+              caption={isBusy || resolvingApprovalId || prompt.trim() ? orbCaption : launchGreeting()}
               level={orbLevel}
               theme={theme}
               variant="hero"

@@ -146,6 +146,8 @@ CREATE TABLE verifications (
     drift TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
 );
+", "
+CREATE TABLE archived (challenge_id INTEGER PRIMARY KEY REFERENCES challenges(id) ON DELETE CASCADE);
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -284,6 +286,30 @@ impl Store {
             .db
             .prepare("SELECT * FROM challenges ORDER BY id")?;
         Ok(q.query_map([], challenge_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The challenges that are not archived.
+    pub fn visible_challenges(&self) -> Result<Vec<Challenge>> {
+        let mut q = self.db.prepare(
+            "SELECT * FROM challenges WHERE id NOT IN (SELECT challenge_id FROM archived) ORDER BY id",
+        )?;
+        Ok(q.query_map([], challenge_row)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Hide a challenge from the list, or bring it back. Nothing is removed.
+    pub fn set_archived(&self, id: i64, archived: bool) -> Result<()> {
+        if archived {
+            self.db.execute("INSERT OR IGNORE INTO archived (challenge_id) VALUES (?1)", [id])?;
+        } else {
+            self.db.execute("DELETE FROM archived WHERE challenge_id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
+    /// Remove a challenge and, through the foreign keys, its runs, notes, flags, messages and plan.
+    pub fn delete_challenge(&self, id: i64) -> Result<()> {
+        self.db.execute("DELETE FROM challenges WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     pub fn add_run(&self, r: &NewRun) -> Result<i64> {
@@ -521,6 +547,20 @@ fn challenge_row(r: &rusqlite::Row) -> rusqlite::Result<Challenge> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archived_challenges_are_hidden_and_deleted_ones_are_gone() {
+        let store = Store::in_memory().unwrap();
+        let a = store.save_challenge("a", "web", "").unwrap();
+        let b = store.save_challenge("b", "web", "").unwrap();
+        store.set_archived(a.id, true).unwrap();
+        assert_eq!(store.visible_challenges().unwrap().len(), 1);
+        assert_eq!(store.challenges().unwrap().len(), 2);
+        store.set_archived(a.id, false).unwrap();
+        assert_eq!(store.visible_challenges().unwrap().len(), 2);
+        store.delete_challenge(b.id).unwrap();
+        assert_eq!(store.challenges().unwrap().len(), 1);
+    }
+
     use super::*;
 
     #[test]

@@ -480,6 +480,16 @@ impl Service {
                 )?;
                 Ok(json!({"id": id, "state": bridge::workspace(&deck)?}))
             }
+            "archive_challenge" => {
+                let deck = lock(&self.deck);
+                bridge::archive(&deck, text(args, "id")?, args["archived"] != false)?;
+                bridge::workspace(&deck)
+            }
+            "delete_challenge" => {
+                let deck = lock(&self.deck);
+                bridge::remove(&deck, text(args, "id")?)?;
+                bridge::workspace(&deck)
+            }
             "update_challenge" => {
                 let id = text(args, "id")?;
                 bridge::update(&lock(&self.deck), id, &args["patch"])?;

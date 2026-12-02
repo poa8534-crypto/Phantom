@@ -4,7 +4,6 @@ import type { AgentModelId, Challenge, StudioTab, ThemeMode } from '../types';
 import { BrowserPane, type OpenRequest } from './studio/BrowserPane';
 import { ErrorBoundary } from './ErrorBoundary';
 import { FlagsNotesTab } from './studio/FlagsNotesTab';
-import { GraphsMapTab } from './studio/GraphsMapTab';
 import { InvestigationTab } from './studio/InvestigationTab';
 import { LiveTerminalTab } from './studio/LiveTerminalTab';
 import { TOOLS, toolOf } from './studio/panes';
@@ -81,15 +80,11 @@ export function ExecutionStudio(props: ExecutionStudioProps) {
             onStop={props.onStop}
           />
         );
-      case 'graphs':
-        return <GraphsMapTab challenge={challenge} theme={props.theme} />;
       case 'flags':
         return (
           <FlagsNotesTab
             challenge={challenge}
-            onSaveNotes={props.onSaveNotes}
             onAddFlag={props.onAddFlag}
-            onDecodeCipher={props.onDecodeCipher}
             onCopyText={props.onCopyText}
             onFlagState={props.onFlagState}
           />
