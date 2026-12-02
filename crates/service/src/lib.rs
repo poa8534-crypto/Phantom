@@ -511,6 +511,22 @@ impl Service {
             }
             // The opening line: Haiku, from a few facts. It never sees files, notes or targets.
             "greet" => self.greet(args),
+            // The plans of the three depths for this challenge's site, to show before one is chosen.
+            "scan_options" => {
+                let deck = lock(&self.deck);
+                Ok(bridge::investigate::scan_preview(&bridge::challenge(&deck, text(args, "id")?)?))
+            }
+            // Stores the chosen depth's steps as experiments waiting for approval. Only a click sends this.
+            "scan_plan" => {
+                let id = text(args, "id")?;
+                {
+                    let deck = lock(&self.deck);
+                    let c = bridge::challenge(&deck, id)?;
+                    let depth = bridge::investigate::Depth::parse(text(args, "depth")?).ok_or("unknown depth")?;
+                    bridge::investigate::scan_plan(&deck, &c, depth)?;
+                }
+                self.view(id)
+            }
             "archive_challenge" => {
                 let deck = lock(&self.deck);
                 bridge::archive(&deck, text(args, "id")?, args["archived"] != false)?;

@@ -19,6 +19,7 @@ import {
   type ThemeMode,
 } from '../types';
 import { TargetCard } from './TargetCard';
+import { ScanCard } from './ScanCard';
 import { ConnectionMenu } from './ConnectionMenu';
 import { ModelPicker } from './ModelPicker';
 import { api, type RemoteState } from '../api';
@@ -108,6 +109,7 @@ interface ChatCommandPaneProps {
   onStop: () => void;
   onResolveApproval: (approvalId: string, decision: 'approved' | 'rejected', confirm?: string, isolated?: boolean) => void;
   onVerifyTarget: (answer: TargetAnswer) => void;
+  onChooseScan: (depth: 'quick' | 'standard' | 'deep') => void;
   onPickFile: () => void;
   onOpenInBench: (program: string, args: string) => void;
   onOpenScreenCapture: () => void;
@@ -144,6 +146,7 @@ export function ChatCommandPane({
   onStop,
   onResolveApproval,
   onVerifyTarget,
+  onChooseScan,
   onPickFile,
   onOpenInBench,
   onOpenScreenCapture,
@@ -467,6 +470,7 @@ export function ChatCommandPane({
       {!home && (
         <div className="px-5 pt-2 shrink-0 empty:hidden">
           <TargetCard challenge={activeChallenge} busy={isBusy || resolvingApprovalId !== null} onAnswer={onVerifyTarget} />
+          <ScanCard challenge={activeChallenge} busy={isBusy || resolvingApprovalId !== null} onChosen={onChooseScan} />
         </div>
       )}
 

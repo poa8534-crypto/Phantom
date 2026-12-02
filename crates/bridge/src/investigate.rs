@@ -661,6 +661,19 @@ pub fn plain_writeup(deck: &Deck, c: &Challenge) -> Result<String> {
 }
 
 #[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn deeper_checks_add_steps_and_missing_tools_are_left_out() {
+        let n = |d| scan_steps(d, "http://10.0.0.5", "10.0.0.5").len();
+        assert!(n(Depth::Quick) <= n(Depth::Standard) && n(Depth::Standard) <= n(Depth::Deep));
+        assert!(scan_steps(Depth::Deep, "http://10.0.0.5", "10.0.0.5").iter().all(|(p, ..)| kits::which(p).is_some()));
+        assert!(Depth::parse("quick").is_some() && Depth::parse("everything").is_none());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use deck_core::deck::Paths;
@@ -778,4 +791,83 @@ mod tests {
         assert!(plain_writeup(&deck, &c).unwrap().contains("strings x"));
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// How thorough a first check of a website is.
+#[derive(Clone, Copy)]
+pub enum Depth {
+    Quick,
+    Standard,
+    Deep,
+}
+
+impl Depth {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "quick" => Some(Self::Quick),
+            "standard" => Some(Self::Standard),
+            "deep" => Some(Self::Deep),
+            _ => None,
+        }
+    }
+}
+
+const WORDS: &str = "/usr/share/wordlists/dirb/common.txt";
+
+/// The fixed steps of each depth for a site: `(program, command line, why, what to expect)`.
+/// A step whose tool is not installed is left out. Every step still passes the scope and verification checks.
+fn scan_steps(depth: Depth, url: &str, host: &str) -> Vec<(&'static str, String, &'static str, &'static str)> {
+    let mut steps = vec![
+        ("curl", format!("curl -sS -i {url}"), "Read the front page and its response headers.", "Server, cookies, redirects, and links to follow."),
+        ("whatweb", format!("whatweb -a 1 {url}"), "Name the software the site runs.", "Web server, framework and versions."),
+        ("nmap", format!("nmap -sV --top-ports 100 {host}"), "See which common ports are open.", "Open ports with service names and versions."),
+    ];
+    if matches!(depth, Depth::Standard | Depth::Deep) {
+        steps.push(("nikto", format!("nikto -h {url} -maxtime 180s"), "Look for well-known misconfigurations.", "Findings about headers, files and old software."));
+        steps.push(("ffuf", format!("ffuf -u {url}/FUZZ -w {WORDS} -rate 50 -s"), "Find hidden paths.", "Paths that exist but are not linked."));
+    }
+    if matches!(depth, Depth::Deep) {
+        steps.push(("nuclei", format!("nuclei -u {url} -severity medium,high,critical -silent"), "Test for known vulnerabilities.", "Named vulnerabilities, if any match."));
+        steps.push(("nmap", format!("nmap -sV -p- {host}"), "See every port, not only the common ones.", "Unusual services on high ports."));
+    }
+    steps.retain(|(program, ..)| kits::which(program).is_some());
+    steps
+}
+
+/// The plan for a depth, as shown on the card before anything is stored or run.
+pub fn scan_preview(c: &Challenge) -> Value {
+    let (url, host) = scan_target(c);
+    let list = |d| scan_steps(d, &url, &host).into_iter().map(|(_, cmd, why, _)| json!({"command": cmd, "why": why})).collect::<Vec<_>>();
+    json!({"quick": list(Depth::Quick), "standard": list(Depth::Standard), "deep": list(Depth::Deep)})
+}
+
+fn scan_target(c: &Challenge) -> (String, String) {
+    let url = c.target.trim().trim_end_matches('/').to_string();
+    let host = deck_core::verify::hosts(c).into_iter().next().unwrap_or_default();
+    (url, host)
+}
+
+/// Store the steps of a check as experiments waiting for your approval. Nothing runs here.
+pub fn scan_plan(deck: &Deck, c: &Challenge, depth: Depth) -> Result<Applied> {
+    if deck_core::verify::state(&deck.store, c, &deck_core::deck::today())? != deck_core::verify::State::Verified {
+        return Err("answer the permission card first: nothing is tested until you confirm you may".into());
+    }
+    let (url, host) = scan_target(c);
+    if url.is_empty() || host.is_empty() {
+        return Err("this challenge has no website as its target".into());
+    }
+    let known = deck.store.hypotheses(c.id)?;
+    let mut done = Applied::default();
+    for (_, command, why, expect) in scan_steps(depth, &url, &host) {
+        let step = json!({"command": command, "purpose": why, "expect": expect, "script": "", "hypothesis": 0});
+        match experiment(deck, c, &step, &known)? {
+            Ok(id) => {
+                done.accepted += 1;
+                done.experiments.push(id);
+            }
+            Err(why) => done.refused.push(why),
+        }
+    }
+    deck.store.audit(c.id, "you", "chose a check", &format!("{} steps stored, {} refused", done.accepted, done.refused.len()))?;
+    Ok(done)
 }

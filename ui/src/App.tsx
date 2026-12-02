@@ -348,6 +348,17 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       .catch(() => launchGreeting()) // offline or no Claude: the plain line
       .then((text) => voiceGreet(text));
   }, [greetOn, workspace, lastName, voiceGreet, demoVoice]);
+  // When a check starts running, the site itself appears on the right, once per challenge.
+  const shownSite = useRef('');
+  const scanning = running || resolvingApprovalId !== null;
+  useEffect(() => {
+    const c = workspace?.challenges.find((x) => x.id === workspace.activeChallengeId);
+    if (!scanning || !c || !/^https?:\/\//i.test(c.targetUrl) || shownSite.current === c.id) return;
+    shownSite.current = c.id;
+    setBrowserRequest((old) => ({ url: c.targetUrl, n: (old?.n ?? 0) + 1 }));
+    setActiveTab('browser');
+    setStudioOpen(true);
+  }, [scanning, workspace, setStudioOpen]);
   // Esc closes the microphone it opened.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -582,6 +593,12 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       });
     }
   }
+  // A check with several steps: how far along it is.
+  const steps = home ? [] : activeChallenge.experiments;
+  const stepsDone = steps.filter((e) => e.status === 'approved').length;
+  if (steps.length > 1 && stepsDone > 0 && stepsDone < steps.length) {
+    tasks.push({ id: 'check', label: `Check: ${stepsDone} of ${steps.length} steps`, detail: steps.find((e) => e.status === 'pending')?.purpose, progress: stepsDone / steps.length });
+  }
   const working = tasks.length > 0;
   if (isBusy && !working) tasks.push({ id: 'think', label: 'Thinking it through', detail: undefined });
   // Agents and tools at work move the orb to the side. Talking with it fills the screen.
@@ -675,6 +692,9 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         investigationShown={studioShown && activeTab === 'investigate'}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
         onResolveApproval={handleResolveApproval}
+        onChooseScan={(depth) => {
+          if (activeChallenge) apply(api.scanPlan(activeChallenge.id, depth), 'Steps are waiting for your approval in Plan').then((ok) => ok && openStudioTab('investigate'));
+        }}
         onVerifyTarget={(answer) => {
           if (activeChallenge) apply(api.verifyTarget(activeChallenge.id, answer));
         }}

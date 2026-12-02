@@ -72,7 +72,15 @@ export interface Doctor {
   hostFirewall?: HostFirewall;
 }
 
+export interface ScanOptions {
+  quick: { command: string; why: string }[];
+  standard: { command: string; why: string }[];
+  deep: { command: string; why: string }[];
+}
+
 export const api = {
+  scanOptions: (id: string) => call<ScanOptions>('scan_options', { id }),
+  scanPlan: (id: string, depth: string) => call<Challenge>('scan_plan', { id, depth }),
   workspace: () => call<WorkspaceState>('workspace'),
   create: (name: string, category: string, target: string, statement: string) =>
     call<{ state: WorkspaceState; id: string }>('create_challenge', { name, category, target, statement }),
