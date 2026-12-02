@@ -88,9 +88,14 @@ computer itself (the OS lock) when leaving it; Phantom's lock is a second layer,
   from `/proc/net/tcp{,6}` and `/proc/<pid>/fd`. A child listening on a non-loopback address is stopped and
   raises an alert. Phantom's own remote-access listener (Tailscale address, port 8420, only while sharing
   is on) is expected.
-- **Host firewall** (`scripts/host-firewall.sh`). Prints an nftables default-deny-inbound ruleset (allow
-  loopback and established/related); applies it only when the owner runs it with sudo and `--apply`. The
-  app shows whether a host firewall looks active when that can be read without root, else "unknown".
+- **Host firewall** (`scripts/host-firewall.sh`). Prints an nftables default-deny-inbound ruleset in its own
+  table `inet phantom_guard` (allows loopback, established/related, the ICMP/ICMPv6 and DHCP replies
+  networking needs, Tailscale's WireGuard port and port 8420 on `tailscale0` for remote sharing;
+  `ALLOW_TAILNET=1` opens all of Tailscale, `EXTRA_TCP` more ports; forwarding is untouched). It applies
+  only when the owner runs it with sudo and `--apply` (`--remove` undoes it). The Status window shows
+  "Host firewall: looks active" when the script's marker `/run/phantom_guard.loaded` exists, firewalld
+  runs, ufw runs with `ENABLED=yes`, or the nftables service loads a config whose input chain drops by
+  default; else "unknown" (rules cannot be listed without root, so it never claims "off").
 
 ### 3. Guard (intrusion detection)
 

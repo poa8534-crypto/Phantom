@@ -25,6 +25,7 @@ const NETWORKED: &[&str] = &[
     "ffuf", "gobuster", "nikto", "whatweb", "hydra", "dig", "whois", "host", "nslookup", "ping", "tcpdump",
     "tshark", "wireshark", "openssl", "recon-ng", "sherlock", "theHarvester", "msfconsole", "git", "pip",
     "pip3", "apt", "gdb", "burpsuite", "vol", "r2", "radare2", "rea", "ltrace", "strace", "env", "timeout",
+    "nice", "nohup", "stdbuf", "xargs", "make", "parallel", "busybox", "watch", "time", "sudo", "setsid",
 ];
 
 /// Whether this command should run offline: a file-analysis tool, or a CTF challenge with no target or

@@ -4,6 +4,7 @@ pub mod assistant;
 pub mod cache;
 pub mod deck;
 pub mod flags;
+pub mod hostfw;
 pub mod kits;
 pub mod llm;
 pub mod memory;

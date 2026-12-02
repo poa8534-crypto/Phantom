@@ -365,7 +365,7 @@ impl Service {
                        "total": k.tools.len(), "missing": missing})
             })
             .collect();
-        Ok(json!({"models": models, "kits": kits}))
+        Ok(json!({"models": models, "kits": kits, "hostFirewall": deck_core::hostfw::status()}))
     }
 
     /// The outbound guard for a request Phantom sends itself: scope, then a lookup whose every address

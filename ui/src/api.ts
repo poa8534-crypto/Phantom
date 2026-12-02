@@ -60,6 +60,8 @@ export interface WindowInfo {
 export interface Doctor {
   models: { name: string; ready: boolean; loaded: boolean }[];
   kits: { category: string; ready: number; total: number; missing: string[] }[];
+  /** "active" when a firewall service runs; "unknown" otherwise (rules cannot be read without root). */
+  hostFirewall?: { state: 'active' | 'unknown'; detail: string };
 }
 
 export const api = {
