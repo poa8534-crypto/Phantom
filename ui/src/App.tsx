@@ -8,6 +8,7 @@ import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
 import { firstToday, launchGreeting, partOfDay } from './greeting';
 import { Sidebar } from './components/Sidebar';
+import { AgentsMap, nodesOf } from './components/AgentsMap';
 import { UtilBar, UTIL_WIDTH } from './components/UtilBar';
 import { FlagsFound, RightNow, ThisChallenge } from './components/BarSections';
 import { activityLabel, lastLine as newestLine, waitingFor, type Waiting } from './components/barStatus';
@@ -785,6 +786,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
           onCapture={() => setShowCaptureModal(true)}
           onBench={() => api.openBench().catch((e) => showToast(String(e)))}
           onBackend={() => setShowBackendModal(true)}
+          footer={<AgentsMap nodes={nodesOf(tasks, home ? [] : activeChallenge.experiments)} />}
         >
           <RightNow
             label={activityLabel({ thinking: isBusy, running, runningTool, approving: resolvingApprovalId !== null, fetching: isFetchingUrl })}

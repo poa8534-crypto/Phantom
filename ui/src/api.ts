@@ -97,8 +97,8 @@ export const api = {
   stop: () => call<void>('stop'),
   /** Cancel only the reply being written; a running tool or agent is not touched. */
   cancelReply: () => call<void>('cancel_reply'),
-  investigate: (id: string, role?: string) =>
-    call<{ challenge: Challenge; refused: string[] }>('investigate', { id, role: role ?? null }),
+  investigate: (id: string, role?: string, focus: number[] = []) =>
+    call<{ challenge: Challenge; refused: string[] }>('investigate', { id, role: role ?? null, focus }),
   autonomous: (id: string) =>
     call<{ challenge: Challenge; reason: string; ran: number }>('autonomous', { id }),
   approveBatch: (id: string) => call<Challenge>('approve_batch', { id }),

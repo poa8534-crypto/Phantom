@@ -120,6 +120,12 @@ impl Service {
         let _turn = self.claim()?;
         self.stop.store(false, Ordering::SeqCst);
         let id = text(args, "id")?;
+        // Findings you picked to follow up on: they go into the operator's next prompt, and only the next.
+        let focus: Vec<String> = args["focus"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_i64()).take(6).map(|n| n.to_string()).collect())
+            .unwrap_or_default();
+        lock(&self.deck).store.set_setting(&format!("focus.{id}"), &focus.join(","))?;
         let refused = match args["role"].as_str().and_then(Role::parse) {
             Some(role) => self.agent(id, role, emit)?.refused,
             None => self.think(id, emit)?,

@@ -32,6 +32,8 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
   const [writeup, setWriteup] = useState('');
   const [hypothesis, setHypothesis] = useState('');
   const [finding, setFinding] = useState('');
+  // Findings picked to follow up on.
+  const [picked, setPicked] = useState<number[]>([]);
   // A failed agent step stays on screen: a passing notice is easily missed, and then nothing seems to work.
   const [failed, setFailed] = useState('');
   const id = challenge.id;
@@ -179,6 +181,37 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
           <div className={faint}>Nothing written yet. "Writeup from record" is instant and only uses what is already checked; "Ask the writer" asks a model to turn it into prose.</div>
         )}
       </div>
+
+      {challenge.findings.length > 0 && (
+        <div className={card}>
+          <div className="flex items-center gap-2">
+            <div className={title}>What was found</div>
+            <button
+              type="button"
+              className={`${primary} ml-auto`}
+              disabled={busy || picked.length === 0}
+              onClick={() => ask(async () => { const r = await api.investigate(id, 'operator', picked); setPicked([]); setRefused(r.refused); return r.challenge; }, 'Follow-up steps proposed')}
+            >
+              Follow up on {picked.length || 'selected'}
+            </button>
+          </div>
+          {challenge.findings.map((f) => (
+            <label key={f.id} className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={picked.includes(f.id)}
+                onChange={(e) => setPicked((p) => (e.target.checked ? [...p, f.id].slice(-6) : p.filter((n) => n !== f.id)))}
+              />
+              <span className="min-w-0">
+                <span className="font-mono text-slate-500">F{f.id}</span> {f.text}
+                <span className={`block ${faint}`}>{f.source}{f.quote && <> · “{f.quote.slice(0, 120)}”</>}</span>
+              </span>
+            </label>
+          ))}
+          <div className={faint}>Pick one to six. Proposed steps appear below and wait for your approval.</div>
+        </div>
+      )}
 
       <div className={card}>
         <div className="flex items-center gap-2">

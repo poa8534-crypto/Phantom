@@ -18,10 +18,12 @@ interface Props {
   onBackend: () => void;
   /** What is happening, and this challenge's facts. */
   children?: ReactNode;
+  /** Pinned to the bottom of the bar. */
+  footer?: ReactNode;
 }
 
 /** The right-most bar: where the work runs, who answers, and the tools around it. */
-export function UtilBar({ modelId, connected, onSelectModel, onConnectionChange, onCapture, onBench, onBackend, children }: Props) {
+export function UtilBar({ modelId, connected, onSelectModel, onConnectionChange, onCapture, onBench, onBackend, children, footer }: Props) {
   const button =
     'w-full h-8 px-2.5 rounded-lg border border-slate-300 dark:border-white/12 hover:border-emerald-500/60 hover:bg-emerald-500/8 text-[12px] text-slate-700 dark:text-slate-200 flex items-center gap-2 transition';
   return (
@@ -52,6 +54,7 @@ export function UtilBar({ modelId, connected, onSelectModel, onConnectionChange,
       </Section>
       {/* Scrolls on its own: the menus above must be able to open past the bar's edge. */}
       <div className="flex-1 min-h-0 overflow-y-auto -mx-3 px-3 pt-5 space-y-5 border-t border-slate-200 dark:border-white/8">{children}</div>
+      {footer && <div className="shrink-0 pt-3 border-t border-slate-200 dark:border-white/8">{footer}</div>}
     </aside>
   );
 }

@@ -340,6 +340,20 @@ fn work_query(deck: &Deck, c: &Challenge) -> Result<String> {
     Ok(q)
 }
 
+/// The findings you chose to follow up on, for the operator's prompt.
+fn focus_text(deck: &Deck, c: &Challenge) -> Result<String> {
+    let picked = deck.store.setting(&format!("focus.{}", c.id))?.unwrap_or_default();
+    let ids: Vec<i64> = picked.split(',').filter_map(|n| n.parse().ok()).collect();
+    if ids.is_empty() {
+        return Ok(String::new());
+    }
+    let mut text = String::from("\n## The student chose to follow up on these findings\nPropose steps that dig into them. Start `purpose` with the finding's number.\n");
+    for f in deck.store.findings(c.id)?.iter().filter(|f| ids.contains(&f.id)) {
+        text += &format!("- F{}: {} (source {})\n", f.id, shorten(&f.text, 300), f.source);
+    }
+    Ok(text)
+}
+
 /// Up to three briefs from the Kali guide, for tools that are installed, in about 1.5 KB.
 fn tool_briefs(deck: &Deck, c: &Challenge) -> Result<String> {
     Ok(deck_core::toolkb::briefs(&work_query(deck, c)?, |e| kits::which(&e.binary()).is_some(), 3, 1500))
@@ -366,7 +380,7 @@ pub fn request(deck: &Deck, c: &Challenge, role: Role, provider: Provider) -> Re
     let mut system = system;
     // The briefs of the tools that fit what is being worked on, picked from the Kali guide.
     let briefs = match role {
-        Role::Operator => tool_briefs(deck, c)?,
+        Role::Operator => tool_briefs(deck, c)? + &focus_text(deck, c)?,
         _ => String::new(),
     };
     if role == Role::Operator {
@@ -744,6 +758,21 @@ mod tests {
         let done = apply(&deck, &c, Role::Operator, sneaky).unwrap();
         assert_eq!((done.accepted, done.refused.len()), (0, 1), "{:?}", done.refused);
         assert!(read_only("file", &["x".into()]) && !read_only("binwalk", &["-e".into()]) && !read_only("curl", &[]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn chosen_findings_reach_only_the_operator_prompt() {
+        let (root, deck, mut c, _) = setup("f");
+        c.mode = "guided".into();
+        deck.store.add_finding(c.id, "An admin page is linked from the footer", "statement", "admin").unwrap();
+        let id = deck.store.findings(c.id).unwrap()[0].id;
+        deck.store.set_setting(&format!("focus.{}", c.id), &id.to_string()).unwrap();
+        let prompt = |role| request(&deck, &c, role, Provider::Qwen).unwrap().prompt;
+        assert!(prompt(Role::Operator).contains("follow up on these findings") && prompt(Role::Operator).contains("admin page"));
+        assert!(!prompt(Role::Analyst).contains("follow up on these findings"));
+        deck.store.set_setting(&format!("focus.{}", c.id), "").unwrap();
+        assert!(!prompt(Role::Operator).contains("follow up on these findings"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
