@@ -8,6 +8,7 @@ import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
 import { firstToday, launchGreeting, partOfDay } from './greeting';
 import { Sidebar } from './components/Sidebar';
+import { openIntent } from './browser/intent';
 import { Subtitles } from './components/Subtitles';
 import { Outputs, REPORTS_CHANGED } from './components/Outputs';
 import { AgentsMap, nodesOf } from './components/AgentsMap';
@@ -279,6 +280,13 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   /** Returns false if it failed, so the question can be put back. */
   const handleSendCommand = async (prompt: string, imageBase64?: string, web = false, onStart?: (challengeId: string) => boolean) => {
     if (isBusy || running) return false;
+    // "Open this link in the browser": done here, in the app's own Browser tab. A model cannot open anything.
+    const wanted = openIntent(prompt, home ? '' : (activeChallenge?.targetUrl ?? ''));
+    if (wanted && !imageBase64 && !web) {
+      openLink(wanted);
+      showToast('Opened in the Browser tab');
+      return true;
+    }
     let targetId = home ? null : (activeChallenge?.id ?? null);
     if (home) {
       // A real new challenge, not whatever happened to be open last: give it
