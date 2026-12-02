@@ -24,6 +24,9 @@ static OVERLAY_TURN: AtomicU64 = AtomicU64::new(0);
 const COMMANDS: [&str; 14] = [
     "warm", "start", "stop", "arm", "rearm", "disarm", "finish", "discard", "speak", "speak_end", "stop_speaking", "barge_in", "echo_cancel", "quit",
 ];
+/// What the window may still send while the app is locked: the wake-word wait may go on, nothing is
+/// recorded for a question and nothing is spoken.
+const WHILE_LOCKED: [&str; 8] = ["warm", "arm", "rearm", "disarm", "stop", "discard", "stop_speaking", "quit"];
 /// The longest text sent to be spoken in one command.
 const MAX_SPEECH: usize = 1_500;
 
@@ -145,11 +148,41 @@ impl Voice {
         let window = window.clone();
         let slot = Arc::clone(&self.worker);
         std::thread::spawn(move || {
+            let mut was_locked = false;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                // Locked meanwhile (idle, the guard, another window): stop at once from here, without waiting
+                // for the window's scripts, which run late in a minimised window. The microphone mode is the
+                // window's to set back (it knows whether always-on is wanted).
+                let locked = crate::locked(&window);
+                if locked && !was_locked {
+                    if let Some(w) = lock(&slot).as_mut() {
+                        let _ = writeln!(w.stdin, r#"{{"cmd":"stop_speaking"}}"#)
+                            .and_then(|()| writeln!(w.stdin, r#"{{"cmd":"discard"}}"#))
+                            .and_then(|()| w.stdin.flush());
+                    }
+                    OVERLAY_TURN.fetch_add(1, Ordering::SeqCst);
+                    if let Some(overlay) = window.get_webview_window("overlay") {
+                        let _ = overlay.hide();
+                    }
+                    note("locked: speech stopped, overlay hidden");
+                }
+                was_locked = locked;
                 if let Ok(event) = serde_json::from_str::<Value>(&line) {
                     // The phrase was heard: bring the orb up now, from here, without waiting for the window's own
                     // scripts (a window that is minimised or behind others runs them late, which lost the orb).
                     let heard = event["event"] == "wake";
+                    // Locked: the phrase starts nothing, and nothing heard reaches the window or the overlay.
+                    if locked {
+                        if heard {
+                            note("wake while locked: ignored, back to waiting for the phrase");
+                            if let Some(w) = lock(&slot).as_mut() {
+                                let _ = writeln!(w.stdin, r#"{{"cmd":"rearm"}}"#).and_then(|()| w.stdin.flush());
+                            }
+                        }
+                        if matches!(event["event"].as_str(), Some("wake" | "transcript" | "interrupted")) {
+                            continue;
+                        }
+                    }
                     let _ = window.emit("voice", event);
                     if heard {
                         // In front means: focused, shown and not minimised. A window can keep "focus" while hidden behind
@@ -203,6 +236,9 @@ pub fn voice_send(window: AppHandle, voice: State<Voice>, command: Value) -> Rep
     if !COMMANDS.contains(&name) {
         return Err(format!("unknown voice command: {name}"));
     }
+    if !WHILE_LOCKED.contains(&name) && crate::locked(&window) {
+        return Err(deck_service::auth::LOCKED.into());
+    }
     if name == "speak" && command["text"].as_str().is_some_and(|t| t.len() > MAX_SPEECH) {
         return Err("too much text to speak at once".into());
     }
@@ -235,6 +271,9 @@ pub fn voice_send(window: AppHandle, voice: State<Voice>, command: Value) -> Rep
 /// It does not take focus and clicks go through it. The orb inside animates itself into view.
 #[tauri::command]
 pub fn overlay_show(app: AppHandle) -> Reply<()> {
+    if crate::locked(&app) {
+        return Err(deck_service::auth::LOCKED.into());
+    }
     OVERLAY_TURN.fetch_add(1, Ordering::SeqCst);
     let win = app.get_webview_window("overlay").ok_or("there is no overlay window")?;
     // Show first: a window that is not on screen yet has no size, which centred it by its left edge.

@@ -289,7 +289,8 @@ mod tests {
     fn a_paired_machine_works_and_others_are_refused() {
         let root = std::env::temp_dir().join(format!("deck-remote-{}", std::process::id()));
         let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
-        let service = Arc::new(Service::open(paths).unwrap());
+        let service = Arc::new(Service::open_unlocked(paths).unwrap());
+        let auth = service.auth();
         let code = new_code().unwrap();
         assert_eq!(code.len(), 19);
         let listener = serve(service, "127.0.0.1:0".parse().unwrap(), code.clone()).unwrap();
@@ -330,6 +331,11 @@ mod tests {
         let out = std::process::Command::new("bwrap").args(&wrapped).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "flag{sent_over}hidden\n");
         assert!(call("8.8.8.8", port, &code, "workspace", &json!({}), &|_, _| {}).is_err());
+        // While this computer is locked a paired machine is refused, and it cannot unlock it.
+        auth.lock_now("test");
+        assert!(run(&code, "workspace", json!({})).unwrap_err().to_string().contains("locked"));
+        assert!(run(&code, "unlock", json!({"passphrase": "anything at all"})).unwrap_err().to_string().contains("only the window"));
+        assert_eq!(run(&code, "auth_status", json!({})).unwrap()["state"], "setup");
         drop(listener);
         std::fs::remove_dir_all(&root).unwrap();
     }

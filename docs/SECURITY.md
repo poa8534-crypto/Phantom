@@ -37,21 +37,47 @@ computer itself (the OS lock) when leaving it; Phantom's lock is a second layer,
 
 ### 1. App lock (login)
 
-- A passphrase is set on first run. It is stored only as an Argon2id hash (`argon2` crate, random salt) in
-  `~/.config/ctfdeck/auth.hash`, mode 0600, in a 0700 folder.
-- Enforced in Rust, in the command dispatcher (`crates/service/src/security/`), not only in the UI: while
-  locked every command except `auth_status`, `lock`, `unlock` and `set_passphrase` (first run only) is
-  refused. That covers the window, the voice (no questions, no challenge data; the overlay is not shown; the
-  wake-word wait itself may continue) and paired machines (they are refused while the PC is locked and may
-  not unlock it).
-- Idle auto-lock after 15 minutes by default (configurable, 1 to 240 minutes). Only real input in the window
-  counts as activity, not background polling. "Lock now" in the title bar.
-- Failed attempts: after 3 failures each further one waits 2, 4, 8 ... seconds, up to 15 minutes. The
-  counter is kept in a 0600 file, so restarting the app does not reset it. Every lock, unlock and failure is
-  written to the security log (`~/.local/share/ctfdeck/security.log`, 0600).
+Code: `crates/service/src/auth.rs` (Rust, the enforcement), `ui/src/auth/` (what the window shows).
+
+- A passphrase (8 characters or more) is set on first run. It is stored only as an Argon2id hash (`argon2`
+  crate, default parameters, random salt) in `~/.config/ctfdeck/auth.hash`, mode 0600, in a 0700 folder. It
+  is never logged, echoed or kept after the check. Every start of the program begins locked.
+- Enforced in Rust, in the command dispatcher (`Service::call` asks `Auth::gate` first), not only in the UI:
+  while locked every command except the lock's own (`auth_status`, `auth_activity`, `lock`, `unlock`,
+  `set_passphrase` on first run only, `change_passphrase` and `set_idle_minutes` while unlocked) is refused
+  with an error starting `locked:`. Events of a task still running (replies, tool output) are no longer sent
+  once it locks.
+  - **Window commands outside the dispatcher** (`desktop/src/main.rs`: remote-access menu, screen capture,
+    window list, tool bench) refuse too. The lock is this computer's own: lock commands never go to a paired
+    host, and nothing is forwarded to one while this computer is locked.
+  - **Voice** (`desktop/src/voice.rs`): while locked only `warm`, `arm`, `rearm`, `disarm`, `stop`,
+    `discard`, `stop_speaking` and `quit` reach the worker, so nothing is recorded for a question and nothing
+    is spoken. The wake-word wait goes on, but a heard phrase starts nothing: it is not passed to the window,
+    the overlay is not shown (`overlay_show` refuses), the worker is put back to waiting, and transcripts are
+    dropped. On locking, the window stops speech and hides the overlay.
+  - **Paired machines** are refused while this computer is locked, and may only ask `auth_status` or `lock`:
+    they can never unlock it, set or change the passphrase or the idle time. Note: remote use does not count
+    as activity, so the idle lock also ends a remote session.
+  - The window unmounts the whole app while locked (`ui/src/auth/AuthGate.tsx`), so no challenge data stays
+    on screen.
+- Idle auto-lock after 15 minutes by default (1 to 240, in the title bar's lock menu, kept in `auth.state`).
+  Only real input in the window (keys, pointer, wheel; reported at most every 15 s) counts as activity, not
+  background polling. Wall-clock time is used, so a suspended computer is locked when it wakes. "Lock now":
+  the lock button in the title bar, or Ctrl+Shift+L.
+- Failed attempts: after 3 failures each further one waits 2, 4, 8 ... seconds, up to 15 minutes; during the
+  wait no passphrase is checked, and attempts are checked one at a time. The counter and the wait are kept in
+  `~/.config/ctfdeck/auth.state` (0600), so restarting the app does not reset them. Every lock (with its
+  reason), unlock, failure (with the count) and passphrase change is written to the security log
+  (`~/.local/share/ctfdeck/security.log`, 0600).
+- A damaged or unreadable `auth.hash` keeps the app locked (it never counts as "first run"); only a missing
+  file does.
+- **For the guard**: `Service::lock_now(reason)` / `Service::is_locked()` (or the same on `Service::auth()`,
+  an `Arc<Auth>` that can be kept in another thread), `Auth::failures()` for failed unlocks, and
+  `auth::log_event(data_dir, event, detail)` for the security log. Pass only Phantom's own words as a reason.
 - **Recovery** (forgotten passphrase): close Phantom, then in a terminal
   `rm ~/.config/ctfdeck/auth.hash ~/.config/ctfdeck/auth.state`. The next start asks for a new passphrase. No
-  data is lost, because nothing is encrypted with it.
+  data is lost, because nothing is encrypted with it. (Anyone who can run that command already has the
+  owner's OS account; see "What the app lock does NOT do".)
 
 ### 2. Firewall inside the app (no root)
 
