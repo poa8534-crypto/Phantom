@@ -18,10 +18,10 @@ Agree one step at a time. Nothing is built until its step is marked AGREED.
 | 1 | Open: unlock, the orb greets you and asks about your day | AGREED |
 | 2 | Give a target: URL recognised, you confirm you may test it | AGREED |
 | 3 | Choose the check: quick, standard or deep; the plan is shown before it runs | DISCUSSING |
-| 4 | Scan: agents shown at the bottom right with what each is doing, page in the Browser | |
+| 4 | Scan: agents map at the bottom of the right bar, page in the Browser | BUILT |
 | 5 | Report: written in the background, PDF with charts, listed under Outputs in the right bar | |
 | 6 | Summary: the orb says the main points and asks whether to open the report | |
-| 7 | Follow up: you pick findings, it proposes steps, you approve, you watch | |
+| 7 | Follow up: pick findings, it proposes steps, you approve, you watch | BUILT |
 
 ## Step 1: opening the app (AGREED 2 Dec)
 - Full greeting once a day, "Welcome back" on later unlocks. Calm, brief, a little warm. No name until given.
