@@ -7,6 +7,15 @@ use tauri::{AppHandle, Emitter, Manager};
 
 static WANT: AtomicBool = AtomicBool::new(false);
 
+/// Plain Esc, and Esc with Caps Lock and/or Num Lock on. Not "any modifier": one combination that another program
+/// already holds (Ctrl+Esc belongs to the task manager here) makes the whole request fail, and Xlib's default answer
+/// to such an error is to end the whole program.
+const MODIFIERS: [u32; 4] = [0, 2, 16, 18];
+
+unsafe extern "C" fn ignore(_: *mut x11_dl::xlib::Display, _: *mut x11_dl::xlib::XErrorEvent) -> std::os::raw::c_int {
+    0
+}
+
 /// Grab Esc while the orb shows, release it when it does not.
 pub fn want(on: bool) {
     WANT.store(on, Ordering::SeqCst);
@@ -31,11 +40,18 @@ fn run(app: AppHandle) {
         loop {
             let want = WANT.load(Ordering::SeqCst);
             if want && !grabbed {
-                (x.XGrabKey)(display, key, xlib::AnyModifier, root, 0, xlib::GrabModeAsync, xlib::GrabModeAsync);
-                (x.XFlush)(display);
+                // A refused grab is an answer, not a reason to exit. The handler is swapped in only around the grab.
+                let previous = (x.XSetErrorHandler)(Some(ignore));
+                for modifier in MODIFIERS {
+                    (x.XGrabKey)(display, key, modifier, root, 0, xlib::GrabModeAsync, xlib::GrabModeAsync);
+                }
+                (x.XSync)(display, 0);
+                (x.XSetErrorHandler)(previous);
                 grabbed = true;
             } else if !want && grabbed {
-                (x.XUngrabKey)(display, key, xlib::AnyModifier, root);
+                for modifier in MODIFIERS {
+                    (x.XUngrabKey)(display, key, modifier, root);
+                }
                 (x.XFlush)(display);
                 grabbed = false;
             }
