@@ -181,7 +181,14 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
       </div>
 
       <div className={card}>
-        <div className={title}>Next experiments</div>
+        <div className="flex items-center gap-2">
+          <div className={title}>Next experiments</div>
+          {waiting.filter((e) => !e.confirm).length >= 2 && (
+            <button type="button" className={`${button} ml-auto`} disabled={busy} onClick={() => onWork(() => api.approveBatch(id), 'The steps ran')}>
+              Approve all {waiting.filter((e) => !e.confirm).length}
+            </button>
+          )}
+        </div>
         {waiting.length === 0 && <div className={faint}>Nothing waiting. Press the button above, or run your own command in Terminal.</div>}
         {waiting.map((e) => (
           <Step key={e.id} step={e} busy={busy} onDecide={(approve, isolated, confirm) => onWork(() => api.decideStep(id, e.id, approve, isolated, confirm), approve ? 'Step finished' : 'Rejected')} />

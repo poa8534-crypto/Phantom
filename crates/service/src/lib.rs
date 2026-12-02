@@ -568,6 +568,7 @@ impl Service {
             "decide" => self.decide(args, emit),
             "investigate" => self.investigate(args, emit),
             "approve_read_only" => self.approve_read_only(args, emit),
+            "approve_batch" => self.approve_batch(args, emit),
             "autonomous" => self.autonomous(args, emit),
             "writeup" => self.writeup(args),
             "web_send" => self.web_send(args),

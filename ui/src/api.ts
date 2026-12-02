@@ -101,6 +101,7 @@ export const api = {
     call<{ challenge: Challenge; refused: string[] }>('investigate', { id, role: role ?? null }),
   autonomous: (id: string) =>
     call<{ challenge: Challenge; reason: string; ran: number }>('autonomous', { id }),
+  approveBatch: (id: string) => call<Challenge>('approve_batch', { id }),
   approveReadOnly: (id: string) => call<Challenge>('approve_read_only', { id }),
   decideStep: (id: string, approval: string, approve: boolean, isolated: boolean, confirm = '') =>
     call<Challenge>('decide', { id, approval, approve, isolated, confirm }),

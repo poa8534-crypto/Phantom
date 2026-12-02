@@ -350,7 +350,9 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   }, [greetOn, workspace, lastName, voiceGreet, demoVoice]);
   // When a check starts running, the site itself appears on the right, once per challenge.
   const shownSite = useRef('');
+  const sawRunning = useRef(false);
   const scanning = running || resolvingApprovalId !== null;
+  if (scanning) sawRunning.current = true;
   useEffect(() => {
     const c = workspace?.challenges.find((x) => x.id === workspace.activeChallengeId);
     if (!scanning || !c || !/^https?:\/\//i.test(c.targetUrl) || shownSite.current === c.id) return;
@@ -359,6 +361,35 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     setActiveTab('browser');
     setStudioOpen(true);
   }, [scanning, workspace, setStudioOpen]);
+  // When every step of a check has run: the analyst records what was found, and the orb says the main points.
+  const summarised = useRef('');
+  const steps0 = workspace?.challenges.find((x) => x.id === workspace.activeChallengeId)?.experiments ?? [];
+  const pending0 = steps0.filter((e) => e.status === 'pending').length;
+  const done0 = steps0.filter((e) => e.status === 'approved').length;
+  const activeId0 = workspace?.activeChallengeId ?? '';
+  useEffect(() => {
+    const key = `${activeId0}:${done0}`;
+    if (!activeId0 || pending0 > 0 || done0 < 2 || scanning || summarised.current === key) return;
+    // Only after a stretch of steps ran in this launch: opening an old challenge says nothing.
+    if (!sawRunning.current) return;
+    summarised.current = key;
+    sawRunning.current = false;
+    (async () => {
+      try {
+        const r = await api.investigate(activeId0, 'analyst');
+        const found = r.challenge.findings.slice(-3).map((f) => f.text.replace(/\s+/g, ' ').slice(0, 140));
+        const line = found.length
+          ? `The check is finished. I recorded ${r.challenge.findings.length} finding${r.challenge.findings.length > 1 ? 's' : ''}. ${found[0]}. The full record is in Plan. Shall we go through them?`
+          : 'The check is finished, and nothing solid came out of it. The record is in Plan.';
+        replaceChallengeInState(r.challenge);
+        setActiveTab('investigate');
+        setStudioOpen(true);
+        voiceGreet(line);
+      } catch (e) {
+        showToast(`The check finished, but the summary failed: ${e}`);
+      }
+    })();
+  }, [activeId0, pending0, done0, scanning]);
   // Esc closes the microphone it opened.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

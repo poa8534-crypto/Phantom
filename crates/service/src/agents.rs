@@ -226,6 +226,33 @@ impl Service {
         self.view(id)
     }
 
+    /// One click on "approve all": every waiting step that needs no typed word, run one after another. A step
+    /// Phantom judges as guessing, flooding or destructive is left for you to confirm by hand. Scope and
+    /// target verification are checked again as each one runs.
+    pub(crate) fn approve_batch(&self, args: &Value, emit: &Emit) -> Result<Value> {
+        let _turn = self.claim()?;
+        let id = text(args, "id")?;
+        self.stop.store(false, Ordering::SeqCst);
+        let waiting: Vec<i64> = {
+            let deck = lock(&self.deck);
+            let c = deck_bridge::challenge(&deck, id)?;
+            deck.store
+                .proposals(c.id)?
+                .into_iter()
+                .filter(|p| p.status == "pending" && p.script.is_empty())
+                .filter(|p| danger::reason(&p.program, &p.args, &p.script).is_none())
+                .map(|p| p.id)
+                .collect()
+        };
+        for number in waiting {
+            self.cancelled()?;
+            self.mark(id, number, "approved")?;
+            self.carry_out(id, number, false, STEP_TIME, emit)?;
+            emit("challenge", self.view(id)?);
+        }
+        self.view(id)
+    }
+
     /// Autonomous lab mode: agents think and act on their own, but every command
     /// runs isolated, with no network and nothing but the challenge folder.
     pub(crate) fn autonomous(&self, args: &Value, emit: &Emit) -> Result<Value> {
