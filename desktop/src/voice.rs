@@ -148,13 +148,31 @@ impl Voice {
         let window = window.clone();
         let slot = Arc::clone(&self.worker);
         std::thread::spawn(move || {
+            let mut was_locked = false;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                // Locked meanwhile (idle, the guard, another window): stop at once from here, without waiting
+                // for the window's scripts, which run late in a minimised window. The microphone mode is the
+                // window's to set back (it knows whether always-on is wanted).
+                let locked = crate::locked(&window);
+                if locked && !was_locked {
+                    if let Some(w) = lock(&slot).as_mut() {
+                        let _ = writeln!(w.stdin, r#"{{"cmd":"stop_speaking"}}"#)
+                            .and_then(|()| writeln!(w.stdin, r#"{{"cmd":"discard"}}"#))
+                            .and_then(|()| w.stdin.flush());
+                    }
+                    OVERLAY_TURN.fetch_add(1, Ordering::SeqCst);
+                    if let Some(overlay) = window.get_webview_window("overlay") {
+                        let _ = overlay.hide();
+                    }
+                    note("locked: speech stopped, overlay hidden");
+                }
+                was_locked = locked;
                 if let Ok(event) = serde_json::from_str::<Value>(&line) {
                     // The phrase was heard: bring the orb up now, from here, without waiting for the window's own
                     // scripts (a window that is minimised or behind others runs them late, which lost the orb).
                     let heard = event["event"] == "wake";
                     // Locked: the phrase starts nothing, and nothing heard reaches the window or the overlay.
-                    if crate::locked(&window) {
+                    if locked {
                         if heard {
                             note("wake while locked: ignored, back to waiting for the phrase");
                             if let Some(w) = lock(&slot).as_mut() {

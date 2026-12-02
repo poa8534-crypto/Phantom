@@ -104,6 +104,8 @@ struct Inner {
     active_at: i64,
     reason: String,
     saved: Saved,
+    /// False only for in-process programs (`Service::open_unlocked`), which have no window to be idle in.
+    idle_lock: bool,
 }
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -151,7 +153,10 @@ fn check_passphrase(p: &str) -> Result<()> {
 /// Write `text` to `file` with mode 0600, only readable by the owner from its first byte.
 fn write_private(file: &Path, text: &str, replace: bool) -> Result<()> {
     if replace {
-        let tmp = file.with_extension("new");
+        // Its own temporary name per file (`auth.hash.new`, `auth.state.new`), so two writes never mix.
+        let mut name = file.file_name().ok_or("not a file name")?.to_os_string();
+        name.push(".new");
+        let tmp = file.with_file_name(name);
         let _ = fs::remove_file(&tmp);
         let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(text.as_bytes())?;
@@ -193,7 +198,7 @@ impl Auth {
         Self {
             config,
             data,
-            inner: Mutex::new(Inner { hash, locked: true, active_at: 0, reason: reason.into(), saved }),
+            inner: Mutex::new(Inner { hash, locked: true, active_at: 0, reason: reason.into(), saved, idle_lock: true }),
             attempt: Mutex::new(()),
             clock,
         }
@@ -221,7 +226,7 @@ impl Auth {
 
     /// Locks if the window has been idle too long. The caller holds `inner`.
     fn expire(&self, inner: &mut Inner) {
-        if inner.locked {
+        if inner.locked || !inner.idle_lock {
             return;
         }
         let idle = self.now().saturating_sub(inner.active_at);
@@ -240,14 +245,14 @@ impl Auth {
     }
 
     /// Lock at once. `reason` is shown on the lock screen and logged: pass Phantom's own words (a rule
-    /// name, a count), never text an attacker could have chosen.
+    /// name, a count), never text an attacker could have chosen. Already locked: the reason is replaced
+    /// and logged all the same, so a guard detection is never hidden behind an idle lock.
     pub fn lock_now(&self, reason: &str) {
         let mut inner = lock(&self.inner);
-        if !inner.locked {
-            inner.locked = true;
-            inner.reason = reason.chars().take(200).collect();
-            log_event(&self.data, "lock", &inner.reason);
-        }
+        let was = if inner.locked { " (already locked)" } else { "" };
+        inner.locked = true;
+        inner.reason = reason.chars().take(200).collect();
+        log_event(&self.data, "lock", &format!("{}{was}", inner.reason));
     }
 
     /// Failed attempts in a row since the last success, for the guard.
@@ -435,8 +440,8 @@ impl Auth {
     pub(crate) fn unlock_in_process(&self) {
         let mut inner = lock(&self.inner);
         inner.locked = false;
+        inner.idle_lock = false;
         inner.active_at = self.now();
-        inner.saved.idle_minutes = *IDLE_RANGE.end();
     }
 }
 
@@ -453,6 +458,15 @@ impl crate::Service {
 
     pub fn is_locked(&self) -> bool {
         self.auth.is_locked()
+    }
+
+    /// Stop the running tool or agent and the reply being written, as the `stop` command does. `stop` itself
+    /// is refused while locked, so the guard calls this after [`Service::lock_now`].
+    pub fn stop_running(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(flag) = self.reply_cancel.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// The service without the lock, for programs that drive it in-process instead of a window: tests and
@@ -605,8 +619,10 @@ mod tests {
         assert!(auth.gate("unlock", &json!({"passphrase": "correct horse"}), true).unwrap().is_ok());
         assert!(auth.gate("change_passphrase", &json!({"old": "nope", "new": "battery staple"}), true).unwrap().is_err());
         auth.gate("change_passphrase", &json!({"old": "correct horse", "new": "battery staple"}), true).unwrap().unwrap();
+        auth.lock_now("on demand");
         auth.lock_now("guard: test rule");
         assert_eq!(auth.status()["reason"], "guard: test rule");
+        assert!(f.log().contains("lock guard: test rule (already locked)"));
         assert!(auth.unlock("correct horse").is_err());
         auth.unlock("battery staple").unwrap();
         assert!(f.log().contains("lock guard: test rule"));

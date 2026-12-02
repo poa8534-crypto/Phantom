@@ -707,6 +707,9 @@ mod tests {
         };
         service.lock_now("test");
         assert!(service.call("workspace", &json!({}), true, &count).is_err());
+        assert!(service.call("stop", &json!({}), true, &count).is_err());
+        service.stop_running();
+        assert!(service.stop.load(Ordering::SeqCst), "the guard can still stop a running task");
         assert_eq!(sent.load(Ordering::SeqCst), 0);
         assert!(root.join(".config/ctfdeck/auth.hash").is_file());
         std::fs::remove_dir_all(root).unwrap();
