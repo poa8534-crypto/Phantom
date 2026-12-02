@@ -5,6 +5,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { AgentModelId, Challenge, WorkspaceState } from './types';
 import { isLockedError, lockChanged } from './auth/lockState';
+import type { HostFirewall } from './security/hostfw';
 
 const TIME_KEYS = new Set(['timestamp', 'createdAt', 'uploadedAt', 'discoveredAt', 'lastScannedAt']);
 
@@ -68,7 +69,7 @@ export interface Doctor {
   models: { name: string; ready: boolean; loaded: boolean }[];
   kits: { category: string; ready: number; total: number; missing: string[] }[];
   /** "active" when a firewall service runs; "unknown" otherwise (rules cannot be read without root). */
-  hostFirewall?: { state: 'active' | 'unknown'; detail: string };
+  hostFirewall?: HostFirewall;
 }
 
 export const api = {

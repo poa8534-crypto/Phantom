@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, type Doctor } from '../../api';
+import { hostFirewallLabel } from '../../security/hostfw';
 
 export function BackendStatusModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [doctor, setDoctor] = useState<Doctor | null>(null);
@@ -49,7 +50,7 @@ export function BackendStatusModal({ open, onClose }: { open: boolean; onClose: 
             {doctor.hostFirewall && (
               <div className="flex justify-between gap-3 border-t border-slate-200 dark:border-white/10 pt-2" title={doctor.hostFirewall.detail}>
                 <span>Host firewall</span>
-                <span>{doctor.hostFirewall.state === 'active' ? 'looks active' : 'unknown'}</span>
+                <span>{hostFirewallLabel(doctor.hostFirewall)}</span>
               </div>
             )}
             <button

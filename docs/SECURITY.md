@@ -115,14 +115,40 @@ Code: `crates/service/src/auth.rs` (Rust, the enforcement), `ui/src/auth/` (what
   alert only (see the guard below): it is never stopped and never locks the app, because catching a reverse
   shell (`nc -lvnp 4444`) from Phantom is normal work. Phantom's own remote-access listener (Tailscale
   address, port 8420, only while sharing is on) is expected.
-- **Host firewall** (`scripts/host-firewall.sh`). Prints an nftables default-deny-inbound ruleset in its own
+- **Host firewall** (`scripts/host-firewall.sh`). An nftables default-deny-inbound ruleset in its own
   table `inet phantom_guard` (allows loopback, established/related, the ICMP/ICMPv6 and DHCP replies
-  networking needs, Tailscale's WireGuard port and port 8420 on `tailscale0` for remote sharing;
-  `ALLOW_TAILNET=1` opens all of Tailscale, `EXTRA_TCP` more ports; forwarding is untouched). It applies
-  only when the owner runs it with sudo and `--apply` (`--remove` undoes it). The Status window shows
-  "Host firewall: looks active" when the script's marker `/run/phantom_guard.loaded` exists, firewalld
-  runs, ufw runs with `ENABLED=yes`, or the nftables service loads a config whose input chain drops by
-  default; else "unknown" (rules cannot be listed without root, so it never claims "off").
+  networking needs, Tailscale's WireGuard port and port 8420 on `tailscale0` for remote sharing).
+  Forwarded traffic is untouched, but traffic from a VM or container **to this host** is inbound and dropped
+  (libvirt/VMware DHCP and DNS on `virbr0`/`vmnet*`, a container calling a host port); none of those
+  interfaces exist here today. Phantom never runs it with sudo; the owner does, once:
+
+  ```
+  sudo ~/ctfdeck/scripts/host-firewall.sh --install
+  ```
+
+  `--install` checks the ruleset (`nft -c`), writes a root-owned copy to `/etc/phantom/host-firewall.nft`
+  and a unit `phantom-host-firewall.service` (enabled, started now). At boot the unit loads only that file,
+  before the network comes up, and when stopped it deletes only its own table; nothing under the home
+  folder runs as root, and other tables (Docker, Tailscale) are never flushed. Debian's own
+  `nftables.service` is not used because its config and its stop action flush the whole ruleset.
+  `--uninstall` stops and disables the unit, removes both files and the table. `--apply` / `--remove` load
+  or unload it until the next reboot only. Without arguments it prints the ruleset; `--print-unit` prints
+  the unit.
+
+  Options are kept from the `--install` that set them; run `--install` again to change them:
+  - `VPN_TCP="4444 8000"`: these TCP ports open on VPN interfaces (`tun*`) only: the ports you listen on
+    for a lab (shell catchers, payload or SMB/HTTP servers). **Reverse shells need this**: with the
+    firewall on, a callback to `nc -lvnp 4444` over the lab VPN is dropped otherwise.
+    `sudo VPN_TCP="4444 9001" ~/ctfdeck/scripts/host-firewall.sh --install`
+  - `EXTRA_TCP="22 8000"`: ports open on every interface (also the local network).
+  - `ALLOW_TAILNET=1`: everything over Tailscale.
+
+  The Status window shows "Host firewall: active (persistent)" when the unit is enabled
+  (`systemctl is-enabled`) and the ruleset is loaded (the unit is active or its marker
+  `/run/phantom_guard.loaded` exists); "active" when it was only loaded with `--apply`, or firewalld runs,
+  ufw runs with `ENABLED=yes`, or the nftables service loads a config whose input chain drops by default;
+  else "unknown" (rules cannot be listed without root, so it never claims "off"). Changing the script
+  changes `scripts/`, so the guard raises "Helper scripts changed" (and locks) after an update.
 
 ### 3. Guard (intrusion detection)
 
@@ -252,6 +278,6 @@ Local processes running as the owner are not stopped by any of this: they can re
 ## Owner decisions
 
 - Encryption at rest: not added (see above).
-- Host firewall: run `sudo scripts/host-firewall.sh --apply` yourself if you want it; Phantom never uses
-  sudo.
+- Host firewall: run `sudo ~/ctfdeck/scripts/host-firewall.sh --install` yourself (kept across reboots;
+  `--uninstall` undoes it); add `VPN_TCP="4444"` for reverse shells. Phantom never uses sudo.
 - ARTEX: choose among the options above.
