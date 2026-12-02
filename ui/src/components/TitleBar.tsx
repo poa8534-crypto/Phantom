@@ -1,6 +1,7 @@
 import { Copy, Mic, MicOff, Minus, PanelLeft, PanelRight, Square, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { LockButton } from '../auth/LockButton';
 
 interface TitleBarProps {
   title: string;
@@ -110,6 +111,7 @@ export function TitleBar({ title, sidebarOpen, studioOpen, onToggleSidebar, onTo
             {alwaysOn && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
           </button>
         )}
+        <LockButton />
         <button
           type="button"
           onClick={onToggleStudio}

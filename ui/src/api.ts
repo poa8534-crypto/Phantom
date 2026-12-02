@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { AgentModelId, Challenge, WorkspaceState } from './types';
+import { isLockedError, lockChanged } from './auth/lockState';
 
 const TIME_KEYS = new Set(['timestamp', 'createdAt', 'uploadedAt', 'discoveredAt', 'lastScannedAt']);
 
@@ -24,8 +25,14 @@ function readable<T>(value: T): T {
 }
 
 // Actions run on this computer, or on the paired host chosen in the menu.
+// A refusal because of the app lock brings the lock screen up at once.
 const call = async <T>(command: string, args: Record<string, unknown> = {}) =>
-  readable(await invoke<T>('call', { command, args }));
+  readable(
+    await invoke<T>('call', { command, args }).catch((e: unknown) => {
+      if (isLockedError(e)) lockChanged();
+      throw e;
+    }),
+  );
 
 export interface Routing {
   routes: Record<string, string>;
