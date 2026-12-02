@@ -1,11 +1,12 @@
 import { listen } from '@tauri-apps/api/event';
 import { useEffect, useRef, useState } from 'react';
 import { VoiceOrb } from '../orb/VoiceOrb';
+import { SubtitleLines } from './Subtitles';
 import type { OverlayState } from '../voice/overlay';
 import type { VoiceEvent } from '../voice/client';
 import { TINT } from '../voice/mood';
 
-/** The floating window: only the orb, on a see-through background. It rises in and fades out. */
+/** The floating window: the orb with subtitles below it, on a see-through background. It rises in and fades out. */
 export function OverlayApp() {
   const [st, setSt] = useState<OverlayState>({ state: 'listening', caption: '' });
   // Hidden until the first message, so it can rise into view instead of appearing all at once.
@@ -41,7 +42,7 @@ export function OverlayApp() {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex items-end justify-center select-none overflow-hidden">
+    <div className="h-screen w-screen flex flex-col items-center justify-end select-none overflow-hidden px-3 pb-2">
       <div
         style={{
           opacity: shown ? 1 : 0,
@@ -54,7 +55,7 @@ export function OverlayApp() {
       >
         <VoiceOrb
           state={st.state}
-          size={260}
+          size={240}
           inputLevel={level}
           outputLevel={level}
           color={TINT[st.mood ?? 'calm'][0]}
@@ -62,6 +63,11 @@ export function OverlayApp() {
           transparent
         />
       </div>
+      {shown && (
+        <div className="w-full">
+          <SubtitleLines heard={st.heard} said={st.said} />
+        </div>
+      )}
     </div>
   );
 }

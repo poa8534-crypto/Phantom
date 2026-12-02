@@ -10,8 +10,9 @@ import type { Mood } from './mood';
 export interface OverlayState {
   state: VoiceOrbState;
   caption: string;
-  /** What was heard (not shown by the floating orb, which is only the orb). */
-  text?: string;
+  /** Subtitles under the floating orb: what was heard, and what is being said. */
+  heard?: string;
+  said?: string;
   /** False tells the overlay to fade away before its window is hidden. */
   visible?: boolean;
   /** How the last sentence feels: the orb's colour follows it. */
@@ -71,5 +72,5 @@ export function useOverlay(active: boolean, payload: OverlayState) {
 
   useEffect(() => {
     if (show) emit('overlay-state', { ...payload, visible: true }).catch(() => {});
-  }, [payload.state, payload.caption, payload.text, payload.mood]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [payload.state, payload.caption, payload.heard, payload.said, payload.mood]); // eslint-disable-line react-hooks/exhaustive-deps
 }

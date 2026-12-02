@@ -1,4 +1,5 @@
 import { Square, X } from 'lucide-react';
+import { SubtitleLines } from './Subtitles';
 import { useEffect, useState, type RefObject } from 'react';
 import { VoiceOrb, type VoiceOrbState } from '../orb/VoiceOrb';
 import type { ThemeMode } from '../types';
@@ -22,8 +23,10 @@ interface VoiceStageProps {
   level: RefObject<number>;
   theme: ThemeMode;
   tasks: StageTask[];
-  /** What was just heard or is being said. */
+  /** What was just heard. */
   transcript?: string;
+  /** What is being said aloud. */
+  said?: string;
   onStop: () => void;
   onEndVoice: () => void;
   /** Whether speaking over the assistant interrupts it. Only sensible with headphones. */
@@ -51,7 +54,7 @@ const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
  * blurred background. While agents work, it glides to a card at the side and
  * says what is going on.
  */
-export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn, echoCancel, onEchoCancel, mic, mood = 'calm', dockOffsetRight = 0 }: VoiceStageProps) {
+export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, said, onStop, onEndVoice, bargeIn, onBargeIn, echoCancel, onEchoCancel, mic, mood = 'calm', dockOffsetRight = 0 }: VoiceStageProps) {
   const [win, setWin] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const onResize = () => setWin({ w: window.innerWidth, h: window.innerHeight });
@@ -129,9 +132,9 @@ export function VoiceStage({ mode, state, caption, level, theme, tasks, transcri
         }}
       >
         <div className="text-[20px] font-medium text-slate-900 dark:text-slate-100">{caption}</div>
-        {transcript && (
-          <p className="max-w-xl text-[14px] leading-relaxed text-slate-600 dark:text-slate-300 line-clamp-3">{transcript}</p>
-        )}
+        <div className="w-full max-w-2xl">
+          <SubtitleLines heard={transcript} said={said} />
+        </div>
         {mic && <div className="text-[11.5px] font-mono text-slate-500 dark:text-slate-500">Microphone: {mic}</div>}
         {onBargeIn && (
           <label className="mt-1 flex items-center gap-2 text-[12px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">

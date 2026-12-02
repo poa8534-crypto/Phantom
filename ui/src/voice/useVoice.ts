@@ -176,7 +176,9 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       setMood(m);
       if (saidClear.current) clearTimeout(saidClear.current);
       // A new reply starts a new subtitle; later sentences of the same reply follow it, the last two kept.
-      setSaid((old) => (id === saidId.current ? `${old} ${text}`.split(/(?<=[.!?])\s+/).slice(-2).join(' ') : text));
+      // Decided now: when React runs the update, the id has already moved on.
+      const sameReply = id === saidId.current;
+      setSaid((old) => (sameReply ? `${old} ${text}`.split(/(?<=[.!?])\s+/).slice(-2).join(' ') : text));
       saidId.current = id;
       send({ cmd: 'speak', id, text, speed: SPEED[m] * pace.current, pitch: PITCH[m] });
     },
@@ -504,6 +506,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     setTurn(state.current);
     setLive(false);
     setHeard('');
+    setSaid(''); // nothing from the last conversation
     waiting.current = null;
     heardSomething.current = false;
     // 'start' first: it launches the worker. A setting sent before it would have nothing to reach.

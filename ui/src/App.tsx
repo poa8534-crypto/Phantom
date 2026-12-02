@@ -430,7 +430,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     return () => window.removeEventListener('keydown', onKey);
   }, [voice]);
 
-  useOverlay(voice.voiceOn, { state: voice.orbState, caption: voice.caption, text: voice.said || voice.heard || undefined, mood: voice.mood });
+  useOverlay(voice.voiceOn, { state: voice.orbState, caption: voice.caption, heard: voice.heard || undefined, said: voice.said || undefined, mood: voice.mood });
 
   /** Anything that runs tools: show the terminal, live output and Stop. */
   const runTool = async (action: () => Promise<Challenge>, done: string, inline = false) => {
@@ -838,7 +838,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       )}
       </div>
 
-      <Subtitles on={voice.voiceOn} heard={voice.heard} said={voice.said} />
+      <Subtitles on={voice.voiceOn && stageMode !== 'takeover'} heard={voice.heard} said={voice.said} />
       <VoiceStage
         mode={stageMode}
         state={stageState}
@@ -847,6 +847,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         theme={theme}
         tasks={tasks}
         transcript={demoVoice?.transcript ?? (voice.voiceOn ? voice.heard : undefined)}
+        said={voice.voiceOn ? voice.said : undefined}
         mic={voice.voiceOn ? voice.mic : undefined}
         mood={voice.mood}
         bargeIn={voice.bargeIn}
