@@ -78,8 +78,12 @@ computer itself (the OS lock) when leaving it; Phantom's lock is a second layer,
   - Redirects: only a scheme at the start of `Location` makes it absolute; `Cookie` and `Authorization` are
     dropped when a hop goes to another host or port.
 - **Offline sandbox** (`crates/core/src/offline.rs`). Tools that need no network (file-analysis tools, or a
-  challenge with no target and a command naming no host) run without network using `unshare -rn` when that
-  works, else `bwrap --unshare-net`, else as before with a visible warning in the output.
+  CTF challenge with no target or scope and a command naming no host) run in their own network namespace,
+  which reaches nothing, not even this machine's local services. Interpreters, network tools, debuggers and
+  `./programs` keep the network, so an exploit script can still reach its remote. Tried in order:
+  `unshare --map-current-user --net` (keeps your user id: some tools refuse to run as root), `unshare -rn`,
+  `bwrap --unshare-net`; with none working the tool runs as before. The run's command line starts with
+  `[offline]`, or with a warning that no offline sandbox works here.
 - **Listener audit** (`crates/core/src/listeners.rs`). Sockets of Phantom's own child processes are found
   from `/proc/net/tcp{,6}` and `/proc/<pid>/fd`. A child listening on a non-loopback address is stopped and
   raises an alert. Phantom's own remote-access listener (Tailscale address, port 8420, only while sharing

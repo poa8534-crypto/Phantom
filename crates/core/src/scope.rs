@@ -104,6 +104,11 @@ fn hosts_in(word: &str) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
+/// Whether any word names a host or an address (or hides one).
+pub fn names_a_host(words: &[&str]) -> bool {
+    words.iter().any(|w| hosts_in(w).map_or(true, |h| !h.is_empty()))
+}
+
 /// `name.tld`, where the ending is not a common file extension.
 fn looks_like_host(text: &str) -> bool {
     const FILES: &[&str] = &["bin", "txt", "png", "jpg", "jpeg", "gif", "pdf", "zip", "gz", "tar", "pcap", "pcapng",
