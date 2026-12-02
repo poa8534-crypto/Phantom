@@ -219,6 +219,10 @@ fn main() {
     let service = Arc::new(
         Paths::system().and_then(Service::open).expect("cannot open the CTFDeck database"),
     );
+    // Intrusion detection: scans every minute; responses are deterministic only.
+    if let Ok(paths) = Paths::system() {
+        deck_service::guard::start(&paths);
+    }
     let settings = Settings::load(&service.data_folder());
     let share = settings.share;
     let app = App {

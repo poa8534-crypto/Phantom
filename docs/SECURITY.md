@@ -92,6 +92,26 @@ On a detection Phantom responds **deterministically only**: lock the app, stop i
 stop ARTEX if Phantom started it, a desktop notification (`notify-send`), and a security-log entry. The UI
 then shows an alert with **Investigate with ARTEX**.
 
+Built in `crates/service/src/guard/` (scan every 60 s, first one 5 s after start; `guard_*` commands) and
+`ui/src/components/SecurityGuard.tsx` (shield in the bottom-left corner, panel of alerts).
+
+- Tamper: SHA-256 of every file in `~/.config/ctfdeck/tools/` and below `scripts/`, recorded at first run in
+  `<data>/guard/baseline.json` (0600). A change raises one alert per group; **These changes are mine**
+  records the current files as the new reference (only on the computer itself, not from a paired machine).
+  Updating Phantom changes `scripts/`, so expect this alert, and the lock, after an update.
+- Folder permissions (config, tools, data folders not 0700 or not owned by you) are a **notice**: logged and
+  notified, but no lock and nothing stopped, because it is a weak setting rather than an attack. **Set
+  folders to 0700** fixes it.
+- Exposed listener: the process is stopped, then the full response. A reverse-shell catcher on purpose
+  needs its port in `<data>/guard/settings.json`: `{"allow_ports": [4444]}`.
+- Failed unlocks: an alert at 5 wrong passphrases in a row and every 5 after that (the app lock calls
+  `guard::failed_unlock(n)`).
+- The same condition is raised once, not on every scan; if it goes away and comes back it is raised again.
+- Alerts carry typed facts (`Fact`: counts, ports, PIDs, hashes, modes, HTTP status) and, for the screen
+  only, display lines (file names). Only the rule name and the facts can reach a brief for ARTEX.
+- A same-user attacker can rewrite the baseline and the log: this detects mistakes and careless attacks,
+  not someone already running as you.
+
 ### 4. ARTEX as defender
 
 ARTEX is a third-party autonomous agent that runs commands by itself, apart from block rules that can be
