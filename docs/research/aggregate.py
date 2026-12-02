@@ -31,8 +31,8 @@ def main(path):
         by[r["condition"]].append(r)
     models = sorted({r["model"] for r in rows})
     print(f"Runs: {len(rows)} ({len(errors)} errored and left out). Model(s): {', '.join(models)}.\n")
-    print("| Condition | n | output usable | passes every check | clean on first try | runs with a fabricated number | mean fabricated numbers | charts per report | seconds |")
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("| Condition | n | output usable | passes every check | valid JSON but failed our checks | clean on first try | runs with a fabricated number | mean fabricated numbers | charts per report | seconds |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
     for c in ORDER:
         rs = by.get(c)
         if not rs:
@@ -45,7 +45,9 @@ def main(path):
         fab = statistics.mean(r.get("fabricated_first", 0) for r in rs)
         charts = statistics.mean((r.get("charts") or 0) for r in rs)
         secs = statistics.mean(r["ms"] for r in rs) / 1000
-        print(f"| {NAMES[c]} | {n} | {pct(usable, n)} | {pct(final, n)} | {pct(first, n)} | {pct(fab_runs, n)} | {fab:.2f} | {charts:.1f} | {secs:.0f} |")
+        wrong_valid = sum(1 for r in rs if r["json_ok"] and not r["valid_final"]) if c != "baseline_html" else None
+        wv = pct(wrong_valid, n) if wrong_valid is not None else "-"
+        print(f"| {NAMES[c]} | {n} | {pct(usable, n)} | {pct(final, n)} | {wv} | {pct(first, n)} | {pct(fab_runs, n)} | {fab:.2f} | {charts:.1f} | {secs:.0f} |")
     print("\n\"output usable\": for A the page could be cut out of the reply, for the others the reply was valid JSON.")
     print("\"passes every check\" is defined only for B to E (A has no spec to check); for A the fabricated-number count is measured on the visible text of the page.\n")
     print("Per fixture, share of runs that pass every check (B to E):\n")
