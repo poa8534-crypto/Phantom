@@ -1,0 +1,4 @@
+Requirement already satisfied: pip in /home/akshu/.local/opt/ft-venv/lib/python3.14/site-packages (26.3)
+Looking in indexes: https://download.pytorch.org/whl/rocm7.2
+Collecting torch
+  Downloading torch-2.14.1%2Brocm7.2-cp314-cp314-manylinux_2_28_x86_64.whl (6224.9 MB)
