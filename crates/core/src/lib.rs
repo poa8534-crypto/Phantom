@@ -6,6 +6,7 @@ pub mod deck;
 pub mod flags;
 pub mod hostfw;
 pub mod kits;
+pub mod listeners;
 pub mod llm;
 pub mod memory;
 pub mod netguard;

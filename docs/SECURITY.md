@@ -133,6 +133,26 @@ On a detection Phantom responds **deterministically only**: lock the app, stop i
 stop ARTEX if Phantom started it, a desktop notification (`notify-send`), and a security-log entry. The UI
 then shows an alert with **Investigate with ARTEX**.
 
+Built in `crates/service/src/guard/` (scan every 60 s, first one 5 s after start; `guard_*` commands) and
+`ui/src/components/SecurityGuard.tsx` (shield in the bottom-left corner, panel of alerts).
+
+- Tamper: SHA-256 of every file in `~/.config/ctfdeck/tools/` and below `scripts/`, recorded at first run in
+  `<data>/guard/baseline.json` (0600). A change raises one alert per group; **These changes are mine**
+  records the current files as the new reference (only on the computer itself, not from a paired machine).
+  Updating Phantom changes `scripts/`, so expect this alert, and the lock, after an update.
+- Folder permissions (config, tools, data folders not 0700 or not owned by you) are a **notice**: logged and
+  notified, but no lock and nothing stopped, because it is a weak setting rather than an attack. **Set
+  folders to 0700** fixes it.
+- Exposed listener: the process is stopped, then the full response. A reverse-shell catcher on purpose
+  needs its port in `<data>/guard/settings.json`: `{"allow_ports": [4444]}`.
+- Failed unlocks: an alert at 5 wrong passphrases in a row and every 5 after that (the app lock calls
+  `guard::failed_unlock(n)`).
+- The same condition is raised once, not on every scan; if it goes away and comes back it is raised again.
+- Alerts carry typed facts (`Fact`: counts, ports, PIDs, hashes, modes, HTTP status) and, for the screen
+  only, display lines (file names). Only the rule name and the facts can reach a brief for ARTEX.
+- A same-user attacker can rewrite the baseline and the log: this detects mistakes and careless attacks,
+  not someone already running as you.
+
 ### 4. ARTEX as defender
 
 ARTEX is a third-party autonomous agent that runs commands by itself, apart from block rules that can be
@@ -149,42 +169,76 @@ worked around. **Phantom's approvals do not cover what ARTEX does inside itself.
    runs commands.
 4. Automatic responses never involve ARTEX.
 
+Built in `crates/service/src/guard/artex.rs` and `ui/src/components/ArtexDefender.tsx`:
+
+- **Investigate with ARTEX** (on each alert) and **Self-test with ARTEX** (in the security panel) open a
+  dialog with the warning and the brief. Nothing starts when it opens. Then, each a separate click:
+  **Start ARTEX and open its page** (`scripts/artex.sh` in its own process group; console output, including
+  the first-run setup token, in `<data>/artex-launch.log`, 0600), **Copy brief**, **Stop ARTEX** (SIGTERM to
+  the group so the script stops its database, SIGKILL after 10 s; only an ARTEX that Phantom started).
+- ARTEX can take a task programmatically (`POST /api/tasks` with a JWT), but only after a login with the
+  owner's ARTEX password, which Phantom does not have. So: paste the brief into ARTEX's page, or type the
+  password in the dialog and click **Send as an ARTEX task**. The password is used for that one login and
+  the token for that one request; neither is stored. The task carries ARTEX allow rules for `127.0.0.1` and
+  `localhost` (ARTEX's asset gate then refuses other assets; this is ARTEX's own control, not a sandbox).
+- The brief has a fixed scope and rules text (this machine only, read-only, never the source address),
+  the rule name, the alert time, the typed facts, and fixed questions per rule. The `Fact` type has no text
+  variant, so file names, display lines and anything typed cannot reach it (tested).
+- All `artex_*` commands that start, stop or send, and all guard commands that change something (dismiss
+  included), are refused from paired machines; the voice cannot click
+  (R9).
+
 ### 5. ARTEX's own web UI (findings)
 
 See "ARTEX web UI" below; it is the largest real exposure found.
 
 ## ARTEX web UI
 
-Read from `third_party/artex-global/server/auth.go` and `server.go` (commit 06b36d7).
+Read from `third_party/artex-global` (commit 06b36d7) only; ARTEX was not started.
 
-- **Auth exists.** `/api/*` needs a JWT (header `Authorization: Bearer`, cookie `artex_token`, or `?token=`);
-  only `/api/auth/*` and `/api/health` are open. The single admin password is bcrypt-hashed; first setup
-  needs a setup token printed on the console; logins are rate limited (5 free failures per client address,
-  then 30 s doubling up to 10 min). CORS is an allowlist (default: `localhost:5173` and `127.0.0.1:5173`).
-- **CSRF (high).** The UI also stores the JWT in the cookie `artex_token` with `SameSite=Lax`. Cookies are
-  not separated by port, so every page served from `127.0.0.1:<any port>` is "same site" and the browser
-  sends that cookie with its POSTs. `requireAuth` accepts the cookie for any method, `cors()` lets
-  non-preflighted requests through, and `POST /api/tasks` decodes JSON without checking `Content-Type` and
-  **creates and launches** the task. So a page from any local web server (a CTF challenge container on
-  `0.0.0.0:8080`, another user's server, anything) can submit a `text/plain` form that starts an
-  autonomous agent with the attacker's goal while the owner is logged in to ARTEX (the cookie lives 7
-  days).
-- **No Host check (medium).** DNS rebinding reaches ARTEX as same-origin, but without the cookie
-  (different host name); it can call `/api/auth/status` and burn the login rate limiter, which every local
-  caller shares (all come from 127.0.0.1).
+- **Auth exists.** Everything under `/api/` goes through `cors(s.requireAuth(mux))` (`server/server.go:1048`).
+  `requireAuth` (`server/auth.go:457-475`) wants a JWT and exempts only `/api/auth/*` and `/api/health`
+  (`auth.go:460`). The token is read from `Authorization: Bearer`, the cookie `artex_token` or `?token=`
+  (`extractToken`, `auth.go:445-453`). One admin password, bcrypt (`authLogin`, `auth.go:658-700`, user name
+  `ARTEX`); first setup needs a setup token printed on its console (`auth.go:272-293`); failed logins are rate
+  limited per client address (`auth.go:311`, `:664`). CORS is an allowlist, default `localhost:5173` and
+  `127.0.0.1:5173`, overridable with `ARTEX_CORS_ORIGINS` (`server.go:4028-4046`). The web page itself
+  (`/`) is public; only the API is protected (`server.go:1045-1051`).
+- **CSRF (high).** The UI also stores the JWT in the cookie `artex_token`, `SameSite=Lax`, for 7 days
+  (`web/src/lib/auth.ts:2`, `:23`). Cookies are not separated by port, so every page served from
+  `127.0.0.1:<any port>` is "same site" and the browser sends the cookie with its POSTs. `extractToken`
+  accepts the cookie for every method, `corsWith` lets non-preflighted requests through
+  (`server.go:4055-4071`), and `createTask` decodes the body as JSON without checking `Content-Type`
+  (`server.go:1572-1576`) and launches the task (`server.go:1643`). So a page from any local web server (a
+  CTF challenge container on `0.0.0.0:8080`, another user's server, anything) can submit a `text/plain`
+  form that starts an autonomous agent with the attacker's goal while the owner is logged in to ARTEX.
+- **No Host check (medium).** Nothing compares the `Host` header. A DNS-rebinding page reaches ARTEX as
+  same-origin but without the cookie (different host name); it can read the public page, call
+  `/api/auth/status` and burn the login rate limiter, which every local caller shares because all come
+  from 127.0.0.1 (`clientKey`, `auth.go:399-405`).
 - **Self-update from its web page**: code nobody here reviewed.
 
-What Phantom changes in the launch (`scripts/artex.sh`): `ARTEX_CORS_ORIGINS` is set to ARTEX's own origin
-only (the default also trusts `:5173`). The guard probes `GET /api/tasks` without a token and alerts if it
-does not answer 401.
+What Phantom changes in the launch (`scripts/artex.sh`): `ARTEX_CORS_ORIGINS` is ARTEX's own origin only,
+and `ARTEX_ALLOWED_HOSTS` is set for the patch below (ignored by an unpatched ARTEX). The guard reads
+`/proc/net/tcp` for a listener on 8787 and, if there is one, sends `GET /api/tasks` without a token; any
+answer but 401 is an alert.
 
 What the launch **cannot** fix: the CSRF and the Host check are in ARTEX's code. Options for the owner:
 
-1. Apply `docs/security/artex-csrf-host.patch` to `third_party/artex-global` and rebuild ARTEX: the cookie
-   is accepted only for `GET`/`HEAD`, unsafe methods also require `Origin`/`Sec-Fetch-Site` to be
-   same-origin, and the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`.
+1. Apply `docs/security/artex-csrf-host.patch` (`cd third_party/artex-global && git apply
+   ../../docs/security/artex-csrf-host.patch`, then rebuild with its `build.sh`). The cookie then counts only
+   for `GET`/`HEAD`; with `ARTEX_ALLOWED_HOSTS` set, other `Host` values get 421 and state-changing requests
+   that a browser marks as cross-origin or cross-site (`Origin`, `Sec-Fetch-Site`) get 403. It includes Go
+   tests (`server/hostguard_test.go`). Checked here in a scratch copy of 06b36d7 with
+   `~/.local/opt/go` (go 1.27.4, offline): the new tests and the whole `server` package pass. The web UI
+   sends `Authorization: Bearer` with every non-GET request (`web/src/lib/api.ts:129-135`, `:464`, `:914`,
+   `:1174`, `:1272`), so it does not need the cookie for writes. An ARTEX self-update from its page replaces
+   the patched binary: apply the patch again after updating.
 2. Do not log in to ARTEX in the browser you use for challenges; log out (clears the cookie) when done.
 3. Run ARTEX only in a VM, as its own documentation recommends.
+
+Local processes running as the owner are not stopped by any of this: they can read ARTEX's JWT signing key
+(`jwt.key`, `auth.go:25`, 0600 but the owner's) and mint tokens.
 
 ## Owner decisions
 

@@ -3,6 +3,7 @@
 
 mod agents;
 pub mod auth;
+pub mod guard;
 pub mod remote;
 mod terminals;
 
@@ -557,6 +558,10 @@ impl Service {
                 let _turn = self.claim()?;
                 lock(&self.model).unload();
                 Ok(Value::Null)
+            }
+            c if c.starts_with("guard_") || c.starts_with("artex_") => {
+                let paths = lock(&self.deck).paths.clone();
+                guard::call(&paths, c, args, local_paths)
             }
             _ => Err("that action is not available".into()),
         }

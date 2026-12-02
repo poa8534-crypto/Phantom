@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { ChatCommandPane } from './components/ChatCommandPane';
 import { ExecutionStudio } from './components/ExecutionStudio';
+import { SecurityGuard } from './components/SecurityGuard';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { VoiceStage, type StageTask } from './components/VoiceStage';
@@ -643,6 +644,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       />
 
       <BackendStatusModal open={showBackendModal} onClose={() => setShowBackendModal(false)} />
+
+      <SecurityGuard />
 
       {/* Toast Notification */}
       {toastMsg && (

@@ -35,6 +35,11 @@ trap 'exit 130' INT TERM HUP
 "$PG/createdb" -h "$BASE/sock" -p 54329 artex 2>/dev/null || true
 
 cd "$BASE"
+# Browser access only from ARTEX's own page (its default also trusts :5173).
+# ARTEX_ALLOWED_HOSTS only works with docs/security/artex-csrf-host.patch applied;
+# an unpatched ARTEX ignores it (see docs/SECURITY.md, "ARTEX web UI").
+ARTEX_CORS_ORIGINS="http://127.0.0.1:$PORT,http://localhost:$PORT" \
+ARTEX_ALLOWED_HOSTS="127.0.0.1:$PORT,localhost:$PORT" \
 ARTEX_PG_DSN="host=$BASE/sock port=54329 dbname=artex sslmode=disable" \
 ARTEX_SKILL_DIR="$SRC/skills" ARTEX_LANG=en \
     "$SRC/artex" -addr "127.0.0.1:$PORT" -data "$BASE/data" -proxy "" 9>&-

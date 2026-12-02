@@ -346,6 +346,10 @@ impl Auth {
         inner.saved.wait_until = self.now() + (wait as i64) * 1000;
         self.save(&inner.saved);
         log_event(&self.data, "failed", &format!("{what}: {} in a row, next wait {wait} s", inner.saved.failures));
+        let failures = inner.saved.failures;
+        // Release the state before the guard runs: its response may call `lock_now`.
+        drop(inner);
+        crate::guard::failed_unlock(failures);
         Err(if wait > 0 {
             format!("wrong passphrase: wait {wait} s before the next attempt")
         } else {

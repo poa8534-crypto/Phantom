@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "tsc --noEmit",
-    "test": "node --test src/voice/*.test.ts src/auth/*.test.ts"
+    "test": "node --test src/voice/*.test.ts src/auth/*.test.ts src/security/*.test.ts"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5",
