@@ -118,7 +118,7 @@ impl Deck {
         let words: Vec<&str> =
             std::iter::once(program).chain(args.iter().map(String::as_str)).collect();
         if !isolated {
-            crate::scope::check(challenge, &words, &today())?;
+            crate::scope::check_resolved(challenge, &words, &today(), &crate::netguard::system_resolver)?;
         }
         let folder = self.work_folder(challenge.id)?;
         // `./name` means a file in the challenge's folder.

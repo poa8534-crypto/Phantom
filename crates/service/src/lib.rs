@@ -310,13 +310,9 @@ impl Service {
     }
 
     fn fetch(&self, id: &str, url: &str) -> Result<()> {
-        {
-            let deck = lock(&self.deck);
-            let c = bridge::challenge(&deck, id)?;
-            deck_core::scope::check(&c, &[url], &deck_core::deck::today())?;
-        }
-        // The network request happens without holding the database.
-        let (page, log) = bridge::web::fetch(url.trim())?;
+        // The lookup and the network request happen without holding the database.
+        let pin = self.outbound(id, url)?;
+        let (page, log) = bridge::web::fetch(url.trim(), pin.as_ref())?;
         bridge::record_fetch(&lock(&self.deck), id, &page, &log)
     }
 
@@ -372,23 +368,19 @@ impl Service {
         Ok(json!({"models": models, "kits": kits}))
     }
 
+    /// The outbound guard for a request Phantom sends itself: scope, then a lookup whose every address
+    /// is checked. Returns where curl must connect.
+    fn outbound(&self, id: &str, url: &str) -> Result<Option<deck_core::netguard::Pin>> {
+        let c = bridge::challenge(&lock(&self.deck), id)?;
+        Ok(deck_core::scope::check_and_pin(&c, url, &deck_core::deck::today(), &deck_core::netguard::system_resolver)?)
+    }
+
     /// Send a request the student wrote, if its address is in scope.
     fn web_send(&self, args: &Value) -> Result<Value> {
         let id = text(args, "id")?;
         let request = http_request(args)?;
-        {
-            let deck = lock(&self.deck);
-            let c = bridge::challenge(&deck, id)?;
-            deck_core::scope::check(&c, &[&request.url], &deck_core::deck::today())?;
-        }
-        // Every redirect is checked against the scope before it is requested.
-        let allowed = |url: &str| -> Result<()> {
-            let deck = lock(&self.deck);
-            let c = bridge::challenge(&deck, id)?;
-            deck_core::scope::check(&c, &[url], &deck_core::deck::today())?;
-            Ok(())
-        };
-        let (page, log) = request.send(&allowed)?;
+        // The address and every redirect are checked against the scope before they are requested.
+        let (page, log) = request.send(&|url| self.outbound(id, url))?;
         bridge::record_fetch(&lock(&self.deck), id, &page, &log)?;
         Ok(json!({"challenge": self.view(id)?, "page": page, "log": log}))
     }

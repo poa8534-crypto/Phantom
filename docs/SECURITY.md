@@ -67,8 +67,14 @@ computer itself (the OS lock) when leaving it; Phantom's lock is a second layer,
     `2130706433`, `0x7f.0.0.1`) are refused outright.
   - Just before a real request (page fetch, request lab, each hop), the host name is resolved and every
     resolved address is checked the same way; curl is then pinned to the checked address with `--resolve`,
-    so a DNS answer cannot change between the check and the request (DNS rebinding). Checking a model's
-    proposal never looks anything up.
+    so a DNS answer cannot change between the check and the request (DNS rebinding). curl runs with `-q`
+    so a `~/.curlrc` cannot add `--location` or a proxy. Host names must be plain (letters, digits, `-`,
+    `_`, dots, no trailing dot), so curl looks up exactly the pinned name. A proxy set in `http_proxy` and
+    friends still resolves names itself; the pin does not reach through it. Tool commands Phantom starts
+    have their host names resolved and checked the same way before the tool runs (the tool looks the name
+    up again, so this narrows rebinding for tools rather than closing it). A name that resolves to a lab
+    address (an `/etc/hosts` entry such as `box.htb` -> 10.10.11.5) needs that address in the scope.
+    Checking a model's proposal never looks anything up.
   - Redirects: only a scheme at the start of `Location` makes it absolute; `Cookie` and `Authorization` are
     dropped when a hop goes to another host or port.
 - **Offline sandbox** (`crates/core/src/offline.rs`). Tools that need no network (file-analysis tools, or a

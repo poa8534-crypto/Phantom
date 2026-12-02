@@ -2,6 +2,7 @@
 //!
 //! Only runs when the student asks for it. Nothing in the page is executed.
 
+use deck_core::netguard::Pin;
 use deck_core::{Result, flags};
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
@@ -103,14 +104,17 @@ pub fn inspect(page: &str, headers: &str) -> Value {
     })
 }
 
-/// Fetch `url` with curl. Returns `(page facts, request log entry)`.
-pub fn fetch(url: &str) -> Result<(Value, Value)> {
+/// Fetch `url` with curl, connecting to `pin` when given (the address the scope check approved).
+/// Returns `(page facts, request log entry)`.
+pub fn fetch(url: &str, pin: Option<&Pin>) -> Result<(Value, Value)> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// addresses can be fetched".into());
     }
     let started = Instant::now();
     let out = Command::new("curl")
-        .args(["-sS", "-i", "--globoff", "--proto", "=http,https", "--max-time", "20"])
+        // `-q` first: a `~/.curlrc` must not add `--location` or a different resolve.
+        .args(["-q", "-sS", "-i", "--globoff", "--proto", "=http,https", "--max-time", "20"])
+        .args(pin.map(Pin::curl_args).into_iter().flatten())
         .args(["--max-filesize", "2000000", "--url", url])
         .stdin(Stdio::null())
         .output()?;
@@ -217,7 +221,7 @@ impl HttpRequest {
 
     /// Arguments for curl, for a command line to paste elsewhere (it follows redirects itself).
     fn curl_args(&self) -> Vec<String> {
-        let mut args = self.curl_args_once(&self.url, &self.method, !self.body.is_empty());
+        let mut args = self.curl_args_once(&self.url, &self.method, !self.body.is_empty(), None);
         if self.follow {
             let at = args.len() - 2; // before `--url <url>`
             args.splice(at..at, ["--location", "--max-redirs", "5", "--proto-redir", "=http,https"].map(String::from));
@@ -226,9 +230,9 @@ impl HttpRequest {
     }
 
     /// Arguments for one request, never following a redirect: this program does that, checking every hop.
-    /// The body is passed on standard input.
-    fn curl_args_once(&self, url: &str, method: &str, with_body: bool) -> Vec<String> {
-        let mut args: Vec<String> = ["-sS", "-i", "--globoff", "--proto", "=http,https", "--max-time", "30", "--max-filesize", "4000000"]
+    /// The body is passed on standard input. `pin` is the address the scope check approved.
+    fn curl_args_once(&self, url: &str, method: &str, with_body: bool, pin: Option<&Pin>) -> Vec<String> {
+        let mut args: Vec<String> = ["-q", "-sS", "-i", "--globoff", "--proto", "=http,https", "--max-time", "30", "--max-filesize", "4000000"]
             .map(String::from)
             .to_vec();
         if method == "HEAD" {
@@ -245,6 +249,7 @@ impl HttpRequest {
         if self.insecure {
             args.push("--insecure".into());
         }
+        args.extend(pin.map(Pin::curl_args).into_iter().flatten());
         args.extend(["--url".into(), url.to_string()]);
         args
     }
@@ -259,16 +264,18 @@ impl HttpRequest {
         shell_words::join(std::iter::once("curl".to_string()).chain(args))
     }
 
-    /// Send it. With `follow`, each redirect is read here and its address passed to `allowed` before it is
-    /// requested, so an in-scope address cannot lead the request to one that is not.
-    pub fn send(&self, allowed: &dyn Fn(&str) -> Result<()>) -> Result<(Value, Value)> {
+    /// Send it. The address, and with `follow` each redirect read here, is passed to `allowed` before it
+    /// is requested, so an in-scope address cannot lead the request to one that is not. `allowed` returns
+    /// the address curl must connect to, if the host is a name.
+    pub fn send(&self, allowed: &dyn Fn(&str) -> Result<Option<Pin>>) -> Result<(Value, Value)> {
         self.check()?;
+        let mut pin = allowed(&self.url)?;
         let started = Instant::now();
         let (mut url, mut method, mut body) = (self.url.clone(), self.method.clone(), self.body.clone());
         let mut hops = 0;
         let out = loop {
             let mut child = Command::new("curl")
-                .args(self.curl_args_once(&url, &method, !body.is_empty()))
+                .args(self.curl_args_once(&url, &method, !body.is_empty(), pin.as_ref()))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -290,7 +297,7 @@ impl HttpRequest {
             if !(next.starts_with("http://") || next.starts_with("https://")) {
                 return Err(format!("the redirect leads somewhere that is not http or https: {next}").into());
             }
-            allowed(&next).map_err(|e| format!("a redirect to {next} was not followed: {e}"))?;
+            pin = allowed(&next).map_err(|e| format!("a redirect to {next} was not followed: {e}"))?;
             // As curl does: 303, and 301 or 302 after a POST, turn into a GET without the body.
             if status == 303 || (matches!(status, 301 | 302) && method == "POST") {
                 if method != "HEAD" {
@@ -370,16 +377,44 @@ mod tests {
         });
         let request = HttpRequest { method: "GET".into(), url: format!("http://127.0.0.1:{port}/"), follow: true, ..Default::default() };
         let seen = std::cell::RefCell::new(vec![]);
+        let first = request.url.clone();
         let err = request
-            .send(&|u| { seen.borrow_mut().push(u.to_string()); Err("out of scope".into()) })
+            .send(&|u| {
+                seen.borrow_mut().push(u.to_string());
+                if u == first { Ok(None) } else { Err("out of scope".into()) }
+            })
             .unwrap_err()
             .to_string();
         assert!(err.contains("169.254.169.254") && err.contains("not followed"), "{err}");
-        assert_eq!(*seen.borrow(), ["http://169.254.169.254/latest"]);
+        assert_eq!(*seen.borrow(), [first.as_str(), "http://169.254.169.254/latest"]);
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "only the first address was requested");
         // Without `follow`, the redirect is simply the answer.
         let plain = HttpRequest { follow: false, ..request };
-        assert_eq!(plain.send(&|_| Err("no".into())).unwrap().0["statusCode"], 302);
+        assert!(plain.send(&|_| Err("no".into())).is_err(), "the first address is checked too");
+        assert_eq!(plain.send(&|_| Ok(None)).unwrap().0["statusCode"], 302);
+    }
+
+    #[test]
+    fn curl_connects_to_the_pinned_address() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut c in server.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let host = String::from_utf8_lossy(&buf[..n]).lines().find(|l| l.starts_with("Host:")).unwrap_or("").to_string();
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{host}", host.len());
+            }
+        });
+        // No DNS answers for `pinned.test`: only the pin gets curl there, with the name kept in Host.
+        let pin = Pin { host: "pinned.test".into(), port, addr: "127.0.0.1".parse().unwrap() };
+        let request = HttpRequest { method: "GET".into(), url: format!("http://pinned.test:{port}/"), ..Default::default() };
+        let (page, _) = request.send(&|_| Ok(Some(pin.clone()))).unwrap();
+        assert_eq!(page["statusCode"], 200);
+        assert!(page["rawSnippet"].as_str().unwrap().contains("pinned.test"), "{page}");
+        let (page, _) = fetch(&format!("http://pinned.test:{port}/"), Some(&pin)).unwrap();
+        assert_eq!(page["statusCode"], 200);
     }
 
     #[test]
@@ -392,12 +427,12 @@ mod tests {
         assert_eq!(p["flags"][0], "flag{in_comment}");
         assert_eq!(p["endpoints"], json!(["/admin", "/login"]));
         assert_eq!(p["forms"][0]["method"], "POST");
-        assert!(fetch("file:///etc/passwd").is_err());
+        assert!(fetch("file:///etc/passwd", None).is_err());
         let r = HttpRequest::from_raw("POST /a?x=1 HTTP/1.1\r\nHost: h.test:81\r\nContent-Length: 9\r\nCookie: s=1\r\n\r\nu=a&p=b", false).unwrap();
         assert_eq!((r.method.as_str(), r.url.as_str(), r.headers.as_str(), r.body.as_str()),
             ("POST", "http://h.test:81/a?x=1", "Cookie: s=1", "u=a&p=b"));
         assert!(r.as_curl().contains("--data-raw 'u=a&p=b'"));
         let bad = HttpRequest { method: "GET".into(), url: "http://x/".into(), headers: "@/etc/passwd".into(), ..Default::default() };
-        assert!(bad.send(&|_| Ok(())).is_err());
+        assert!(bad.send(&|_| Ok(None)).is_err());
     }
 }

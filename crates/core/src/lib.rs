@@ -7,6 +7,7 @@ pub mod flags;
 pub mod kits;
 pub mod llm;
 pub mod memory;
+pub mod netguard;
 pub mod process;
 pub mod pty;
 pub mod registry;
