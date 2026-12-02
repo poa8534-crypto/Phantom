@@ -345,6 +345,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const [greetOn, setGreetOn] = usePersistentFlag('ctfdeck.greet', true);
   const greeted = useRef(false);
   const voiceGreet = voice.greet;
+  const voiceStopRef = useRef(voice.stop);
+  voiceStopRef.current = voice.stop;
   const lastName = workspace?.challenges.at(-1)?.name ?? '';
   useEffect(() => {
     if (!greetOn || greeted.current || !workspace || demoVoice) return;
@@ -421,6 +423,12 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       stop.then((f) => f());
     };
   }, [setStudioOpen]);
+  // Esc pressed while the floating orb was showing (the Phantom window was behind another one): end the voice.
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    import('@tauri-apps/api/event').then(({ listen }) => listen('overlay-esc', () => voiceStopRef.current())).then((f) => (stop = f)).catch(() => undefined);
+    return () => stop?.();
+  }, []);
   // Esc closes the microphone it opened.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

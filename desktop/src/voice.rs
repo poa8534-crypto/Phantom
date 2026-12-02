@@ -289,6 +289,18 @@ pub fn overlay_show(app: AppHandle) -> Reply<()> {
     }
     // Clicks go through it: also only once it is on screen.
     let _ = win.set_ignore_cursor_events(true);
+    #[cfg(target_os = "linux")]
+    crate::esc::want(true);
+    // The window manager may move a window that was hidden and shown again; put it back once it has mapped it.
+    let again = win.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if let (Ok(Some(monitor)), Ok(size)) = (again.primary_monitor(), again.outer_size()) {
+            let (screen, at) = (monitor.size(), monitor.position());
+            let margin = (36.0 * monitor.scale_factor()) as i32;
+            let _ = again.set_position(PhysicalPosition::new(at.x + (screen.width as i32 - size.width as i32) / 2, at.y + screen.height as i32 - size.height as i32 - margin));
+        }
+    });
     Ok(())
 }
 
@@ -304,6 +316,8 @@ pub fn overlay_hide(app: AppHandle, delay_ms: Option<u64>) -> Reply<()> {
             && let Some(win) = app.get_webview_window("overlay")
         {
             let _ = win.hide();
+            #[cfg(target_os = "linux")]
+            crate::esc::want(false);
         }
     });
     Ok(())

@@ -16,6 +16,8 @@ mod browser;
 #[cfg(target_os = "linux")]
 mod edges;
 mod voice;
+#[cfg(target_os = "linux")]
+mod esc;
 
 struct App {
     service: Arc<Service>,
@@ -269,6 +271,9 @@ fn main() {
             if let Some(main) = _app.get_webview("main") {
                 main.with_webview(|platform| edges::attach(&platform.inner()))?;
             }
+            // Esc closes the floating orb from any window.
+            #[cfg(target_os = "linux")]
+            esc::start(_app.handle().clone());
             Ok(())
         })
         .manage(app)
