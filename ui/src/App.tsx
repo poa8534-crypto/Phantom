@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { ChatCommandPane } from './components/ChatCommandPane';
 import { ExecutionStudio } from './components/ExecutionStudio';
+import type { OpenRequest } from './components/studio/BrowserPane';
+import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
@@ -24,6 +26,7 @@ import type {
   ThemeMode,
   WorkspaceState,
 } from './types';
+import { MODELS } from './types';
 
 /** Only the dev harness passes this, to show the voice stage without a microphone. */
 export interface DemoVoice {
@@ -36,8 +39,23 @@ export interface DemoVoice {
 
 export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
-  const [theme, setTheme] = useState<ThemeMode>('dark');
-  const [modelId, setModelId] = useState<AgentModelId>('claude');
+  const [light, setLight] = usePersistentFlag('ctfdeck.light', false);
+  const theme: ThemeMode = light ? 'light' : 'dark';
+  const [modelId, setModelId] = useState<AgentModelId>(() => {
+    try {
+      const saved = localStorage.getItem('ctfdeck.model');
+      return MODELS.find((m) => m.id === saved)?.id ?? 'claude';
+    } catch {
+      return 'claude';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('ctfdeck.model', modelId);
+    } catch {
+      /* storage unavailable */
+    }
+  }, [modelId]);
   const [activeTab, setActiveTab] = useState<StudioTab>('investigate');
   // The first screen is a clean home; it becomes the conversation view after the first question.
   const [home, setHome] = useState(true);
@@ -47,7 +65,16 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const [sidebarOpen, setSidebarOpen] = usePersistentFlag('ctfdeck.sidebar', true);
   const [studioOpen, setStudioOpen] = usePersistentFlag('ctfdeck.studio', window.innerWidth >= 1150);
   const [sidebarWidth, setSidebarWidth] = usePersistentNumber('ctfdeck.sidebarWidth', 264, 200, 400);
-  const [studioWidth, setStudioWidth] = usePersistentNumber('ctfdeck.studioWidth', 580, 380, 1000);
+  const [studioWidth, setStudioWidth] = usePersistentNumber('ctfdeck.studioWidth', 580, 320, 1400);
+  const [studioMax, setStudioMax] = useState(false);
+  const [browserRequest, setBrowserRequest] = useState<OpenRequest | null>(null);
+  // Panel limits follow the window.
+  const [windowWidth, setWindowWidth] = useState(window.innerWidth);
+  useEffect(() => {
+    const resized = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', resized);
+    return () => window.removeEventListener('resize', resized);
+  }, []);
 
   const [isBusy, setIsBusy] = useState(false);
   const [isFetchingUrl, setIsFetchingUrl] = useState(false);
@@ -55,6 +82,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   // Newest output of the tool that is running now.
   const [live, setLive] = useState('');
   const [running, setRunning] = useState(false);
+  // Whether what runs is a tool, or a longer step such as the agents thinking.
+  const [runningTool, setRunningTool] = useState(false);
   const [connected, setConnected] = useState(false);
   const [scanPulseKey, setScanPulseKey] = useState(0);
 
@@ -168,14 +197,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     [replaceChallengeInState, showToast],
   );
 
-  const addFile = useCallback(
-    async (path: string) => {
-      const id = activeId.current;
-      if (!id) return;
-      if (await apply(api.addFile(id, path), 'File examined')) setActiveTab('graphs');
-    },
-    [apply],
-  );
+  const addFileRef = useRef<(path: string) => Promise<void>>(async () => {});
+  const addFile = useCallback((path: string) => addFileRef.current(path), []);
 
   useEffect(() => {
     const listeners = [
@@ -224,6 +247,33 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     return title || `New challenge ${new Date().toLocaleTimeString()}`;
   };
 
+  /** A real new challenge, numbered only if the name is taken. Returns its id, or null if it failed. */
+  const startChallenge = async (title: string, statement: string) => {
+    try {
+      for (let n = 1; ; n++) {
+        try {
+          const { state, id } = await api.create(n === 1 ? title : `${title} (${n})`, 'misc', '', statement);
+          setWorkspace({ ...state, activeChallengeId: id });
+          return id;
+        } catch (e) {
+          if (!String(e).includes('already exists') || n > 20) throw e;
+        }
+      }
+    } catch (e) {
+      showToast(String(e));
+      return null;
+    }
+  };
+
+  addFileRef.current = async (path: string) => {
+    let id: string | null = activeId.current;
+    const fresh = home && !homeTargetId;
+    if (fresh) id = await startChallenge(titleFromPrompt(path.split('/').pop() ?? 'File'), '');
+    if (!id) return;
+    if (fresh) setHome(false);
+    if (await apply(api.addFile(id, path), 'File examined')) openStudioTab('graphs');
+  };
+
   /** Returns false if it failed, so the question can be put back. */
   const handleSendCommand = async (prompt: string, imageBase64?: string, web = false, onStart?: (challengeId: string) => boolean) => {
     if (isBusy || running) return false;
@@ -231,21 +281,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     if (home && !homeTargetId) {
       // A real new challenge, not whatever happened to be open last: give it
       // a name from the question, and fall back only on a name collision.
-      const title = titleFromPrompt(prompt);
-      try {
-        for (let n = 1; !targetId; n++) {
-          try {
-            const { state, id } = await api.create(n === 1 ? title : `${title} (${n})`, 'misc', '', prompt);
-            setWorkspace({ ...state, activeChallengeId: id });
-            targetId = id;
-          } catch (e) {
-            if (!String(e).includes('already exists') || n > 20) throw e;
-          }
-        }
-      } catch (e) {
-        showToast(String(e));
-        return false;
-      }
+      targetId = await startChallenge(titleFromPrompt(prompt), prompt);
     }
     if (!targetId) return false;
     // Voice: the challenge it really goes to (a new one from the home screen), and the last word on sending it.
@@ -254,7 +290,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     setIsBusy(true);
     setPendingPrompt(prompt);
     try {
-      return await apply(api.ask(targetId, modelId, web ? webQuestion(prompt) : prompt, imageBase64, web));
+      // `onStart` is only given by voice: its answer is written to be said aloud.
+      return await apply(api.ask(targetId, modelId, web ? webQuestion(prompt) : prompt, imageBase64, web, !!onStart));
     } finally {
       // Whatever happens, the pane must not stay stuck on "Working".
       setPendingPrompt('');
@@ -303,6 +340,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const runTool = async (action: () => Promise<Challenge>, done: string, inline = false) => {
     setLive('');
     setRunning(true);
+    setRunningTool(true);
     // A command approved in the chat shows its output in its own card.
     if (!inline) {
       setActiveTab('terminal');
@@ -314,6 +352,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       return ok;
     } finally {
       setRunning(false);
+      setRunningTool(false);
     }
   };
 
@@ -392,6 +431,10 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         payload.statement,
       );
       setWorkspace({ ...state, activeChallengeId: id });
+      // Open what was just made: from the home screen it would otherwise only appear in the list.
+      setHome(false);
+      setLive('');
+      setPendingPrompt('');
       replaceChallengeInState(await api.update(id, extra));
       showToast(`Created "${payload.name}"`);
       return true;
@@ -430,6 +473,30 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     }
   };
 
+  const openStudioTab = (tab: StudioTab) => {
+    setActiveTab(tab);
+    setStudioOpen(true);
+  };
+
+  const openLink = (url: string) => {
+    setBrowserRequest((old) => ({ url, n: (old?.n ?? 0) + 1 }));
+    openStudioTab('browser');
+  };
+
+  useEffect(() => {
+    if (home) return;
+    const key = (e: KeyboardEvent) => {
+      const pane = paneForKey(e);
+      if (!pane) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openStudioTab(pane);
+    };
+    // Before the terminal sees it.
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [home]);
+
   if (!workspace || !activeChallenge) {
     return (
       <div className="h-screen w-screen bg-[#030504] text-emerald-300 font-mono text-xs flex items-center justify-center">
@@ -457,7 +524,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     const a = activeChallenge.messages.find((m) => m.approval?.id === resolvingApprovalId)?.approval;
     tasks.push({ id: 'tool', label: a ? `Running ${a.commandPreview}` : 'Running the command', detail: lastLine(live) });
   } else if (running) {
-    tasks.push({ id: 'tool', label: 'Running a tool', detail: lastLine(live) });
+    tasks.push({ id: 'tool', label: runningTool ? 'Running a tool' : 'Working', detail: lastLine(live) });
   }
   for (const w of activeChallenge.squadWorkers) {
     if (w.status === 'running' || w.status === 'waiting_approval') {
@@ -479,18 +546,16 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
 
   const toggleVoice = () => (voice.voiceOn ? voice.stop() : voice.start());
 
-  const openStudioTab = (tab: StudioTab) => {
-    setActiveTab(tab);
-    setStudioOpen(true);
-  };
-  // The chat keeps at least 420 px: the tools panel cannot take more than what is left.
-  const maxStudio = Math.max(380, window.innerWidth - (sidebarOpen ? sidebarWidth : 0) - 420 - 8);
+  // The chat keeps at least 360 px where the window allows: the tools panel takes at most what is left.
+  const maxStudio = Math.max(320, windowWidth - (sidebarOpen ? sidebarWidth : 0) - 360 - 8);
+  const studioShown = studioOpen && !home;
+  const studioSize = studioMax ? windowWidth - (sidebarOpen ? sidebarWidth + 4 : 0) : Math.min(studioWidth, maxStudio);
 
   return (
     <div className="relative h-screen w-screen flex flex-col bg-slate-50 dark:bg-[#0a0e0d] text-slate-900 dark:text-slate-100 text-[13.5px] antialiased selection:bg-emerald-500/30">
       {/* Drag & Drop Artifact Overlay */}
       {dragActive && (
-        <div className="fixed inset-0 z-50 bg-slate-950/90 border-2 border-dashed border-emerald-500 m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
+        <div data-covers className="fixed inset-0 z-50 bg-slate-950/90 border-2 border-dashed border-emerald-500 m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
           <div className="w-12 h-12 rounded-2xl bg-emerald-950/80 border border-emerald-500/50 flex items-center justify-center text-emerald-400 mb-3">
             <CloudUpload className="w-6 h-6" />
           </div>
@@ -523,16 +588,25 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
             connected={connected}
             width={sidebarWidth}
             onSelectChallenge={handleSelectChallenge}
+            onNewChat={() => {
+              setHome(true);
+              setHomeTargetId(null);
+              setStudioMax(false);
+              setLive('');
+              setPendingPrompt('');
+            }}
             onOpenNewChallenge={() => setChallengeModalState({ open: true, editMode: false })}
             onOpenScreenCapture={() => setShowCaptureModal(true)}
             onOpenBench={() => api.openBench().catch((e) => showToast(String(e)))}
             onOpenBackendStatus={() => setShowBackendModal(true)}
-            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onToggleTheme={() => setLight((v) => !v)}
           />
           <ResizeHandle label="Resize the sidebar" onDrag={(dx) => setSidebarWidth((w) => w + dx)} />
         </>
       )}
 
+      {/* Hidden, not removed, while the panel is expanded: a reply being written is kept. */}
+      <div className={studioShown && studioMax ? 'hidden' : 'contents'}>
       <ChatCommandPane
         theme={theme}
         activeChallenge={activeChallenge}
@@ -555,7 +629,9 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         onOpenStudioTab={openStudioTab}
         onSelectModel={setModelId}
         onOpenChallengeModal={(editMode) => setChallengeModalState({ open: true, editMode })}
-        onSendCommand={(prompt) => handleSendCommand(prompt)}
+        onSendCommand={(prompt, web) => handleSendCommand(prompt, undefined, web)}
+        onOpenLink={openLink}
+        investigationShown={studioShown && activeTab === 'investigate'}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
         onResolveApproval={handleResolveApproval}
         onPickFile={handlePickFile}
@@ -568,17 +644,26 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
           }
         }}
         onReplayWebScan={() => {
-          setActiveTab('web');
-          setStudioOpen(true);
+          openStudioTab('page');
           handleFetchUrl(activeChallenge.targetUrl);
         }}
       />
+      </div>
 
-      {studioOpen && !home && (
+      {studioShown && (
         <>
-          <ResizeHandle label="Resize the tools panel" onDrag={(dx) => setStudioWidth((w) => Math.min(maxStudio, w - dx))} />
-          <div style={{ width: Math.min(studioWidth, maxStudio) }} className="shrink-0 h-full min-w-0">
+          {!studioMax && (
+            <ResizeHandle label="Resize the tools panel" onDrag={(dx) => setStudioWidth((w) => Math.min(maxStudio, w) - dx)} />
+          )}
+          <div style={{ width: studioSize }} className="shrink-0 h-full min-w-0">
             <ExecutionStudio
+              maximized={studioMax}
+              browserRequest={browserRequest}
+              onToggleMaximized={() => setStudioMax((v) => !v)}
+              onClose={() => {
+                setStudioMax(false);
+                setStudioOpen(false);
+              }}
               challenge={activeChallenge}
               activeTab={activeTab}
               theme={theme}
@@ -624,6 +709,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         onEchoCancel={voice.setEchoCancel}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
         onEndVoice={voice.stop}
+        dockOffsetRight={studioShown && !studioMax ? studioSize + 8 : 0}
       />
 
       {/* Modals */}
@@ -649,7 +735,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed top-4 right-4 z-50 px-3.5 py-2 rounded-xl bg-white dark:bg-[#0f1513] border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium shadow-lg flex items-center gap-2">
+        <div data-covers role="status" className="fixed bottom-4 left-14 z-50 max-w-md px-3.5 py-2 rounded-xl bg-white dark:bg-[#0f1513] border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-medium shadow-lg flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-500" />
           <span>{toastMsg}</span>
         </div>

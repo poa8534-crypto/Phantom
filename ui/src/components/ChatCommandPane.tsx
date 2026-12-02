@@ -4,6 +4,7 @@ import {
   ChevronDown,
   FileUp,
   Folder,
+  Globe,
   Mic,
   Plus,
   Pencil,
@@ -23,6 +24,8 @@ import { AssistantPresence } from './AssistantPresence';
 import { ToolCard } from './ToolCard';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { VoiceOrbState } from '../orb/VoiceOrb';
+import { pieces } from '../browser/links';
+import { useDismiss } from '../useDismiss';
 
 /** Most of a streaming reply kept on screen. The full text is saved by the backend. */
 const DRAFT_LIMIT = 20_000;
@@ -48,7 +51,7 @@ function useElapsed(active: boolean): number {
 }
 
 /** One message's text: never empty, and very long ones are folded. */
-function MessageBody({ text, isError }: { text: string; isError?: boolean }) {
+function MessageBody({ text, isError, onOpenLink }: { text: string; isError?: boolean; onOpenLink?: (url: string) => void }) {
   const [open, setOpen] = useState(false);
   if (!text.trim()) {
     return (
@@ -60,7 +63,21 @@ function MessageBody({ text, isError }: { text: string; isError?: boolean }) {
   const long = !open && text.length > FOLD_AT;
   return (
     <>
-      {long ? text.slice(0, FOLD_AT) + '…' : text}
+      {pieces(long ? text.slice(0, FOLD_AT) + '…' : text).map((piece, i) =>
+        piece.link && onOpenLink ? (
+          <button
+            key={i}
+            type="button"
+            title="Open in the browser panel"
+            onClick={() => onOpenLink(piece.text)}
+            className="inline text-left underline text-emerald-700 dark:text-emerald-300 [overflow-wrap:anywhere]"
+          >
+            {piece.text}
+          </button>
+        ) : (
+          piece.text
+        ),
+      )}
       {text.length > FOLD_AT && (
         <button
           type="button"
@@ -83,7 +100,10 @@ interface ChatCommandPaneProps {
   pendingPrompt: string;
   onSelectModel: (m: AgentModelId) => void;
   onOpenChallengeModal: (editMode: boolean) => void;
-  onSendCommand: (prompt: string) => Promise<boolean>;
+  onSendCommand: (prompt: string, web?: boolean) => Promise<boolean>;
+  onOpenLink: (url: string) => void;
+  /** The investigation panel is already in view, so no button to open it. */
+  investigationShown: boolean;
   onStop: () => void;
   onResolveApproval: (approvalId: string, decision: 'approved' | 'rejected') => void;
   onPickFile: () => void;
@@ -123,6 +143,8 @@ export function ChatCommandPane({
   onSelectModel,
   onOpenChallengeModal,
   onSendCommand,
+  onOpenLink,
+  investigationShown,
   onStop,
   onResolveApproval,
   onPickFile,
@@ -196,6 +218,11 @@ export function ChatCommandPane({
   const [showChallengePicker, setShowChallengePicker] = useState(false);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const model = MODELS.find((m) => m.id === modelId)!;
+  // Web mode: the question goes to a web search, with nothing else about the challenge. Only Claude can.
+  const [webOn, setWebOn] = useState(false);
+  const web = webOn && !model.local;
+  const modelRef = useDismiss<HTMLDivElement>(showModelPopover, () => setShowModelPopover(false));
+  const pickerRef = useDismiss<HTMLDivElement>(showChallengePicker, () => setShowChallengePicker(false));
   const elapsed = useElapsed(isBusy);
   const slow = isBusy && !draft && elapsed >= (model.local ? SLOW_LOCAL : SLOW_CLOUD);
 
@@ -209,7 +236,7 @@ export function ChatCommandPane({
     const trimmed = prompt.trim();
     if (!trimmed || isBusy) return;
     setPrompt('');
-    onSendCommand(trimmed).then((ok) => {
+    onSendCommand(trimmed, web).then((ok) => {
       if (!ok) setPrompt((now) => now || trimmed);
     });
   };
@@ -255,6 +282,9 @@ export function ChatCommandPane({
   }, [orbState, orbCaption, onOrbState]);
 
   const empty = activeChallenge.messages.length === 0 && !isBusy;
+  // The analyst/planner/operator pipeline writes to its own panel, not here:
+  // say so, rather than let an empty chat look like nothing is happening.
+  const investigating = activeChallenge.hypotheses.length > 0 || activeChallenge.experiments.length > 0;
   const suggestions: [string, string][] = [
     ['Where do I start?', 'Where should I start with this challenge? Suggest one command.'],
     ['Explain the output', 'Explain the latest tool output and what to try next.'],
@@ -279,7 +309,7 @@ export function ChatCommandPane({
     'h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/8 hover:text-slate-800 dark:hover:text-slate-100 transition';
 
   const modelPicker = (up: boolean) => (
-    <div className="relative">
+    <div ref={modelRef} className="relative">
       <button
         type="button"
         onClick={() => setShowModelPopover((v) => !v)}
@@ -288,13 +318,13 @@ export function ChatCommandPane({
         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
         <span>
           {model.name}
-          {model.local ? ' · local' : ' · cloud'}
+          <span className={up ? '' : '@max-md:hidden'}>{model.local ? ' · local' : ' · cloud'}</span>
         </span>
         <ChevronDown className="w-3 h-3 opacity-70" />
       </button>
 
       {showModelPopover && (
-        <div className={`absolute right-0 ${up ? 'bottom-full mb-2' : 'mt-2'} w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-2 z-40`}>
+        <div data-covers className={`absolute ${up ? 'left-0 bottom-full mb-2' : 'right-0 mt-2'} w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-2 z-40`}>
           <div className="px-2.5 py-1.5 border-b border-slate-200 dark:border-white/8 mb-1">
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Model</div>
             <div className="text-[11px] text-slate-500">Models only reply with text. You approve every command.</div>
@@ -352,7 +382,11 @@ export function ChatCommandPane({
             }
           }}
           className="w-full px-1.5 py-0.5 text-[13.5px] text-slate-900 dark:text-slate-50 placeholder-slate-400 dark:placeholder-slate-500 bg-transparent focus:outline-none resize-none leading-relaxed"
-          placeholder="Ask about the challenge. The agent suggests a tool; you decide whether it runs."
+          placeholder={
+            web
+              ? 'Search the web. Only this question is sent: no files, notes or target.'
+              : 'Ask about the challenge. The agent suggests a tool; you decide whether it runs.'
+          }
         />
         <div className="flex items-center justify-between pt-1">
           <div className="flex items-center gap-0.5">
@@ -361,6 +395,21 @@ export function ChatCommandPane({
             </button>
             <button type="button" onClick={onOpenScreenCapture} title="Capture the screen" aria-label="Capture the screen" className={iconBtn}>
               <Camera className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setWebOn((v) => !v)}
+              disabled={model.local}
+              aria-pressed={web}
+              title={model.local ? 'Web mode needs Claude' : web ? 'Web mode is on' : 'Web mode: search the web'}
+              className={`h-8 px-2 rounded-lg flex items-center gap-1.5 text-[12px] transition disabled:opacity-30 ${
+                web
+                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                  : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-white/8 hover:text-slate-800 dark:hover:text-slate-100'
+              }`}
+            >
+              <Globe className="w-4 h-4" />
+              Web
             </button>
             {home && <div className="ml-1.5">{modelPicker(true)}</div>}
           </div>
@@ -407,7 +456,7 @@ export function ChatCommandPane({
   );
 
   const challengePicker = (
-    <div className="relative mx-auto w-full max-w-2xl px-5">
+    <div ref={pickerRef} className="relative mx-auto w-full max-w-2xl px-5">
       <button
         type="button"
         onClick={() => setShowChallengePicker((v) => !v)}
@@ -423,7 +472,7 @@ export function ChatCommandPane({
         <ChevronDown className="w-3 h-3 opacity-70" />
       </button>
       {showChallengePicker && (
-        <div className="absolute left-5 bottom-full mb-1 w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-1.5 z-40 max-h-72 overflow-y-auto">
+        <div data-covers className="absolute left-5 bottom-full mb-1 w-80 rounded-xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-xl p-1.5 z-40 max-h-72 overflow-y-auto">
           {!homeIsNew && (
             <button
               type="button"
@@ -474,7 +523,7 @@ export function ChatCommandPane({
 
   if (home) {
     return (
-      <section className="relative flex-1 min-w-[420px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
+      <section className="relative flex-1 min-w-[300px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
         <div className="absolute top-2 right-3 z-20">
           <ConnectionMenu onChanged={onConnectionChange} />
         </div>
@@ -500,14 +549,14 @@ export function ChatCommandPane({
   }
 
   return (
-    <section className="relative flex-1 min-w-[420px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
+    <section className="relative flex-1 min-w-[300px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
       {/* Header */}
-      <header className="relative z-20 h-[52px] shrink-0 px-3 border-b border-slate-200 dark:border-white/8 flex items-center gap-2">
+      <header className="@container relative z-20 h-[52px] shrink-0 px-3 border-b border-slate-200 dark:border-white/8 flex items-center gap-2">
         <div className="min-w-0 flex items-center gap-2">
           <span className="text-[13.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">
             {activeChallenge.name}
           </span>
-          <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 shrink-0">
+          <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 shrink-0 @max-sm:hidden">
             {activeChallenge.category}
           </span>
           <button
@@ -540,10 +589,28 @@ export function ChatCommandPane({
           {empty && (
             <ErrorBoundary quiet label="orb">
               <AssistantPresence state={orbState} caption={orbCaption ?? 'What are we solving?'} level={orbLevel} theme={theme} variant="hero">
-                <p className="max-w-md text-[12.5px] leading-relaxed text-slate-500">
-                  {activeChallenge.targetUrl ? `Target ${activeChallenge.targetUrl}. ` : ''}
-                  Ask a question. I suggest one tool at a time, and nothing runs until you approve it.
-                </p>
+                {investigating ? (
+                  <>
+                    <p className="max-w-md text-[12.5px] leading-relaxed text-slate-500">
+                      The investigation for this challenge (analyst, planner, operator) is kept in the panel on
+                      the right. This chat is a separate conversation, so it stays empty until you ask something here.
+                    </p>
+                    {!investigationShown && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenStudioTab('investigate')}
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12.5px] font-medium"
+                      >
+                        Open the investigation panel
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <p className="max-w-md text-[12.5px] leading-relaxed text-slate-500">
+                    {activeChallenge.targetUrl ? `Target ${activeChallenge.targetUrl}. ` : ''}
+                    Ask a question. I suggest one tool at a time, and nothing runs until you approve it.
+                  </p>
+                )}
                 {chips}
               </AssistantPresence>
             </ErrorBoundary>
@@ -555,7 +622,7 @@ export function ChatCommandPane({
               <div key={msg.id} className={mine ? 'flex justify-end' : 'space-y-2.5'}>
                 {mine ? (
                   <div className="max-w-[85%] rounded-2xl rounded-br-md px-3.5 py-2 bg-emerald-600/15 dark:bg-emerald-500/12 border border-emerald-500/25 text-[13.5px] leading-relaxed text-slate-900 dark:text-slate-50 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                    <MessageBody text={msg.text} />
+                    <MessageBody text={msg.text} onOpenLink={onOpenLink} />
                   </div>
                 ) : (
                   <>
@@ -579,6 +646,7 @@ export function ChatCommandPane({
                             : msg.text
                         }
                         isError={msg.isError}
+                        onOpenLink={onOpenLink}
                       />
                     </div>
                     {msg.approval && (

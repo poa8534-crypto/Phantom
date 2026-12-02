@@ -32,12 +32,15 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
   const [writeup, setWriteup] = useState('');
   const [hypothesis, setHypothesis] = useState('');
   const [finding, setFinding] = useState('');
+  // A failed agent step stays on screen: a passing notice is easily missed, and then nothing seems to work.
+  const [failed, setFailed] = useState('');
   const id = challenge.id;
 
   useEffect(() => {
     setRefused([]);
     setWriteup('');
     setAgent('');
+    setFailed('');
     api.routing().then(setRouting).catch((e) => onToast(String(e)));
     const listener = api.onAgent((e) => {
       if (e.id !== id) return;
@@ -51,15 +54,29 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
   const record = (command: string, args: Record<string, unknown>) =>
     onWork(() => api.record(command, { id, ...args }), 'Saved');
 
+  /** A step that asks a model. */
+  const ask = (action: () => Promise<unknown>, done: string) => {
+    setFailed('');
+    return onWork(async () => {
+      try {
+        return await action();
+      } catch (e) {
+        setFailed(String(e));
+        setAgent('');
+        throw e;
+      }
+    }, done);
+  };
+
   const investigate = () =>
-    onWork(async () => {
+    ask(async () => {
       const result = await api.investigate(id);
       setRefused(result.refused);
       return result.challenge;
     }, 'Investigation step finished');
 
   const autonomous = () =>
-    onWork(async () => {
+    ask(async () => {
       const result = await api.autonomous(id);
       onToast(`Stopped: ${result.reason} (${result.ran} commands)`);
       return result.challenge;
@@ -105,6 +122,14 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
             Agents
           </button>
         </div>
+        {failed && (
+          <div role="alert" className="rounded-lg border border-red-400/50 bg-red-500/8 px-3 py-2 text-red-700 dark:text-red-300 break-words">
+            <div>{failed}</div>
+            <button type="button" className="mt-1 underline" onClick={() => setShowAgents(true)}>
+              Choose another model for the agents
+            </button>
+          </div>
+        )}
         {(agent || busy) && <div className="font-mono text-[11px] text-emerald-600 dark:text-emerald-300">{agent || 'Working...'}</div>}
         {challenge.localOnly && <div className={faint}>Local models only for this work: nothing is sent online.</div>}
         {refused.length > 0 && (
@@ -132,6 +157,26 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
             </label>
             <div className={faint}>One local model fits in video memory at a time, so mixing Qwen and Inkling reloads between agents.</div>
           </div>
+        )}
+      </div>
+
+      <div className={`${card} border-emerald-500/30`}>
+        <div className="flex items-center gap-2">
+          <span className={title}>Report</span>
+          <button type="button" className={`${button} ml-auto`} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
+            Writeup from record
+          </button>
+          <button type="button" className={primary} disabled={busy} onClick={() => ask(async () => { setWriteup((await api.writeup(id, true)).markdown); return null; }, 'Writeup ready')}>
+            Ask the writer
+          </button>
+        </div>
+        {writeup ? (
+          <>
+            <textarea readOnly rows={14} value={writeup} className={`${field} w-full h-auto py-2 font-mono`} />
+            <button type="button" className={button} onClick={() => navigator.clipboard.writeText(writeup).then(() => onToast('Copied'))}>Copy</button>
+          </>
+        ) : (
+          <div className={faint}>Nothing written yet. "Writeup from record" is instant and only uses what is already checked; "Ask the writer" asks a model to turn it into prose.</div>
         )}
       </div>
 
@@ -225,23 +270,11 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
 
       <div className={card}>
         <div className="flex items-center gap-2">
-          <span className={title}>Timeline and writeup</span>
-          <button type="button" className={`${button} ml-auto`} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
-            Writeup from record
-          </button>
-          <button type="button" className={button} disabled={busy} onClick={() => onWork(async () => { setWriteup((await api.writeup(id, true)).markdown); return null; }, 'Writeup ready')}>
-            Ask the writer
-          </button>
-          <button type="button" className={button} onClick={() => api.backup().then((f) => onToast(`Backup saved: ${f}`)).catch((e) => onToast(String(e)))}>
-            Back up
+          <span className={title}>Timeline</span>
+          <button type="button" className={`${button} ml-auto text-[10.5px]`} onClick={() => api.backup().then((f) => onToast(`Backup saved: ${f}`)).catch((e) => onToast(String(e)))}>
+            Back up the database
           </button>
         </div>
-        {writeup && (
-          <>
-            <textarea readOnly rows={12} value={writeup} className={`${field} w-full h-auto py-2 font-mono`} />
-            <button type="button" className={button} onClick={() => navigator.clipboard.writeText(writeup).then(() => onToast('Copied'))}>Copy</button>
-          </>
-        )}
         {challenge.timeline.slice().reverse().slice(0, 25).map((t, i) => (
           <div key={i} className={`${faint} truncate`}>
             {t.timestamp} · {t.actor} · {t.action} · {t.detail}

@@ -548,10 +548,12 @@ dependencies = [
  "base64 0.22.1",
  "deck-core",
  "deck-service",
+ "gtk",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "webkit2gtk",
 ]
 
 [[package]]

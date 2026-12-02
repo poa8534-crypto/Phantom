@@ -28,6 +28,8 @@ function View({ term, onGone }: { term: number; onGone: () => void }) {
       sending = sending.then(() => api.term<void>('term_write', { term, data })).catch(() => {});
     });
     const resize = () => {
+      // Hidden (another tab is shown): there is no size to fit.
+      if (!holder.current?.clientWidth || !holder.current.clientHeight) return;
       fit.fit();
       api.term('term_resize', { term, columns: screen.cols, rows: screen.rows }).catch(() => {});
     };

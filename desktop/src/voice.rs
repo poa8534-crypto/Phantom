@@ -187,8 +187,9 @@ impl Voice {
                     if heard {
                         // In front means: focused, shown and not minimised. A window can keep "focus" while hidden behind
                         // others or on another desktop; then the floating orb is what is wanted.
+                        // The window, not `get_webview_window`: with the browser panel it holds two webviews.
                         let focused = window
-                            .get_webview_window("main")
+                            .get_window("main")
                             .map(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
                             .unwrap_or(false);
                         if focused {

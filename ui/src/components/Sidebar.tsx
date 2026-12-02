@@ -1,4 +1,4 @@
-import { Camera, Moon, Plus, Sun, Wrench } from 'lucide-react';
+import { Camera, MessageSquarePlus, Moon, Plus, Sun, Wrench } from 'lucide-react';
 import type { Challenge, ThemeMode } from '../types';
 
 interface SidebarProps {
@@ -8,6 +8,7 @@ interface SidebarProps {
   connected: boolean;
   width: number;
   onSelectChallenge: (id: string) => void;
+  onNewChat: () => void;
   onOpenNewChallenge: () => void;
   onOpenScreenCapture: () => void;
   onOpenBench: () => void;
@@ -23,6 +24,7 @@ export function Sidebar({
   connected,
   width,
   onSelectChallenge,
+  onNewChat,
   onOpenNewChallenge,
   onOpenScreenCapture,
   onOpenBench,
@@ -37,7 +39,15 @@ export function Sidebar({
       style={{ width }}
       className="shrink-0 h-full flex flex-col select-none bg-slate-100 dark:bg-[#080b0a] border-r border-slate-200 dark:border-white/8"
     >
-      <div className="px-3 pt-3 pb-2">
+      <div className="px-3 pt-3 pb-2 space-y-1.5">
+        <button
+          type="button"
+          onClick={onNewChat}
+          className="w-full h-9 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[12.5px] font-medium text-white flex items-center justify-center gap-2 transition"
+        >
+          <MessageSquarePlus className="w-4 h-4" />
+          New chat
+        </button>
         <button
           type="button"
           onClick={onOpenNewChallenge}
@@ -94,7 +104,7 @@ export function Sidebar({
             <Wrench className="w-3.5 h-3.5" /> Bench
           </button>
         </div>
-        <div className="flex gap-1">
+        <div className="flex gap-1 pl-10">
           <button type="button" onClick={onOpenBackendStatus} className={foot} title="Backend status">
             <span className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-500' : 'bg-red-500'}`} />
             {connected ? 'Backend' : 'Offline'}

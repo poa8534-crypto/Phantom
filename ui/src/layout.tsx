@@ -83,6 +83,8 @@ export function ResizeHandle({ onDrag, label }: { onDrag: (dx: number) => void; 
   }, [active]);
 
   return (
+    <>
+    {active && <div data-covers className="fixed inset-0 z-[70] cursor-col-resize" />}
     <div
       role="separator"
       aria-orientation="vertical"
@@ -96,5 +98,6 @@ export function ResizeHandle({ onDrag, label }: { onDrag: (dx: number) => void; 
         active ? 'bg-emerald-500/60' : 'bg-transparent hover:bg-emerald-500/30'
       }`}
     />
+    </>
   );
 }

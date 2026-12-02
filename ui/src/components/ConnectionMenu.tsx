@@ -62,7 +62,7 @@ export function ConnectionMenu({ onChanged }: { onChanged: (state: RemoteState) 
       </button>
 
       {open && state && (
-        <div className="absolute right-0 mt-2 w-72 smoked-glass-heavy rounded-xl border border-slate-200 dark:border-white/10 p-2 z-50 text-xs text-slate-800 dark:text-slate-200 space-y-1">
+        <div data-covers className="absolute right-0 mt-2 w-72 smoked-glass-heavy rounded-xl border border-slate-200 dark:border-white/10 p-2 z-50 text-xs text-slate-800 dark:text-slate-200 space-y-1">
           <button type="button" className={row} onClick={() => run(api.useHost(null))}>
             <Laptop className="w-3.5 h-3.5" /> This computer
             {!state.current && <span className="ml-auto text-emerald-500">in use</span>}

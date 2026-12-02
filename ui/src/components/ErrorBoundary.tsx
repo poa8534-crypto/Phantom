@@ -4,6 +4,8 @@ interface Props {
   children: ReactNode;
   /** Shown instead of a full-screen message. Use for optional decoration (the orb). */
   quiet?: boolean;
+  /** Fill the surrounding panel instead of the window. */
+  inline?: boolean;
   label?: string;
 }
 
@@ -27,7 +29,7 @@ export class ErrorBoundary extends Component<Props, { error: Error | null }> {
     if (!error) return this.props.children;
     if (this.props.quiet) return null;
     return (
-      <div className="h-screen w-screen bg-[#030504] text-emerald-300 font-mono text-xs flex items-center justify-center p-6">
+      <div className={`${this.props.inline ? 'flex-1 min-h-0' : 'h-screen w-screen'} bg-[#030504] text-emerald-300 font-mono text-xs flex items-center justify-center p-6`}>
         <div className="max-w-md space-y-3 text-center">
           <div className="text-sm font-semibold text-emerald-100">The interface hit a problem</div>
           <p className="text-emerald-400/80">

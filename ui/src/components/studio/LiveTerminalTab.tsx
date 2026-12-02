@@ -32,6 +32,17 @@ export function LiveTerminalTab({
     }
   }, [challenge.terminalLines.length, live]);
 
+  // Output that arrived while the tab was hidden: show the newest when it comes back.
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box) return;
+    const observer = new ResizeObserver(() => {
+      box.scrollTop = box.scrollHeight;
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <div className="flex-1 flex flex-col min-h-0 p-4 pb-14 gap-3 overflow-hidden">
       {/* System & Engine Summary Cards */}

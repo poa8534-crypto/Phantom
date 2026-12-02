@@ -12,6 +12,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod browser;
+#[cfg(target_os = "linux")]
+mod edges;
 mod voice;
 
 struct App {
@@ -261,12 +264,32 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|_app| {
+            #[cfg(target_os = "linux")]
+            if let Some(main) = _app.get_webview("main") {
+                main.with_webview(|platform| edges::attach(&platform.inner()))?;
+            }
+            Ok(())
+        })
         .manage(app)
         .manage(voice::Voice::default())
-        .invoke_handler(tauri::generate_handler![
-            call, remote_state, peers, set_sharing, set_remote_terminal, add_host, use_host, forget_host, windows,
-            capture, open_bench, voice::voice_status, voice::voice_send, voice::overlay_show, voice::overlay_hide
-        ])
+        .manage(browser::Browser::default())
+        .invoke_handler({
+            let commands: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                call, remote_state, peers, set_sharing, set_remote_terminal, add_host, use_host, forget_host, windows,
+                capture, open_bench, voice::voice_status, voice::voice_send, voice::overlay_show, voice::overlay_hide,
+                browser::browser_show, browser::browser_hide, browser::browser_close, browser::browser_go,
+                browser::browser_nav, browser::browser_state, browser::open_external
+            ];
+            move |invoke: tauri::ipc::Invoke| {
+                // The pages in the browser panel are untrusted: nothing they ask is answered.
+                if invoke.message.webview_ref().label() == browser::LABEL {
+                    invoke.resolver.reject("not available to web pages");
+                    return true;
+                }
+                commands(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("cannot start the window")
         .run(|app, event| {

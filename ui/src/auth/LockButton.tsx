@@ -74,7 +74,7 @@ export function LockButton() {
         <Lock className="w-4 h-4" />
       </button>
       {open && (
-        <div className="absolute right-0 top-8 z-50 w-64 p-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1110] shadow-xl text-slate-700 dark:text-slate-200">
+        <div data-covers className="absolute right-0 top-8 z-50 w-64 p-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1110] shadow-xl text-slate-700 dark:text-slate-200">
           <button type="button" className={item} onClick={() => authApi.lock().catch(() => {})}>
             Lock now <span className="float-right text-slate-400">Ctrl+Shift+L</span>
           </button>

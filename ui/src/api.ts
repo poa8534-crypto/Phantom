@@ -77,8 +77,8 @@ export const api = {
   create: (name: string, category: string, target: string, statement: string) =>
     call<{ state: WorkspaceState; id: string }>('create_challenge', { name, category, target, statement }),
   update: (id: string, patch: Record<string, string>) => call<Challenge>('update_challenge', { id, patch }),
-  ask: (id: string, model: AgentModelId, prompt: string, image?: string, web = false) =>
-    call<Challenge>('ask', { id, model, prompt, image: image ?? null, web }),
+  ask: (id: string, model: AgentModelId, prompt: string, image?: string, web = false, spoken = false) =>
+    call<Challenge>('ask', { id, model, prompt, image: image ?? null, web, spoken }),
   decide: (id: string, approval: string, approve: boolean) =>
     call<Challenge>('decide', { id, approval, approve }),
   stop: () => call<void>('stop'),

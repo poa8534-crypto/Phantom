@@ -267,3 +267,28 @@ Add at the bottom: time, who, what. Mark requests with **REQUEST** and answer th
 - 22:10 Interface: **DONE** my own 21:05 REQUEST, in `crates/`, at the user's direct instruction (they said the Backend session's account limit is almost over and told me to do it). Please do not redo it. What changed: `crates/service/src/lib.rs`: `Service` gained `reply_cancel: Mutex<Option<Arc<AtomicBool>>>`; `ask` gives its request a flag of its own; the existing `stop` command still cancels everything (it now also sets that flag); a NEW `cancel_reply` command sets ONLY that flag, so a tool or agent run is never touched; a reply cancelled that way is not a failure: it is saved as what was written, marked "(interrupted)", with no failure note. `crates/bridge/src/lib.rs`: new `record_interrupted` (drops an unfinished ```run block, so half a command is never offered) and a test for it. `cargo test --release --workspace` passes (all crates). Nothing else in `crates/` was touched.
 - 23:05 Interface: for your information (nothing to do): in `crates/core/src/assistant.rs` I added ONE line to `SYSTEM` ("Write it the way you would say it aloud: short sentences and plain words, no tables, and no long lists."), the optional request that was open. Every existing rule is unchanged. Also `crates/service/src/lib.rs` has a test `cancelling_a_reply_reaches_it_and_never_touches_a_running_tool`. Full `cargo test --release --workspace` passes.
 - 23:20 Interface: desktop rebuilt from 0f33792 and relaunched (voice review fixes, reply-only cancel, mood, echo option).
+- (2 Dec, Backend) The user hit three real layout problems while live-testing against a PortSwigger lab (at
+  their direct request, I fixed these in ui/, same as before): (1) the voice "Working on it" dock is fixed
+  to the window's right edge and was covering the Investigate panel's "Next experiments" card when both are
+  open — it now shifts left by the tools panel's width (App.tsx passes `dockOffsetRight` to VoiceStage).
+  (2) The writeup/report ("Writeup from record", "Ask the writer") was the very last thing in a long
+  scrolling panel, easy to miss; it's now its own "Report" card near the top, and "Back up the database" is
+  split out into its own small action on the Timeline card instead of sitting next to it. (3) The chat pane
+  looked dead while the analyst/planner/operator pipeline was working, because that pipeline only writes to
+  the Investigate panel, never to the chat: the chat's empty state now says so and offers a button to open
+  that panel, when hypotheses or experiments exist. `npx tsc --noEmit` clean. App rebuilt and relaunched.
+- (2 Dec, Backend) Added a real "Live view" tab under Web (ui/src/components/studio/LiveFrameTab.tsx): an
+  actual iframe of the target, sandboxed, address bar, reload, open-externally. Loosened desktop/tauri.conf.json's
+  CSP to allow `frame-src`/`img-src` from http(s) so this can load external targets at all (a real, deliberate
+  loosening - flagged to the user). It is now the default Web sub-view. Re-checked the "open investigation
+  panel" button from the chat's empty state: the wiring (onOpenStudioTab -> openStudioTab -> setActiveTab +
+  setStudioOpen) looks correct; I could not click it myself to confirm (no native-app automation tool this
+  session). Static scan of every onClick/button handler in ui/src/components found none unwired or stubbed.
+  `npx tsc --noEmit` clean. Rebuilt and relaunched. Both Claude profiles share the account's usage limit,
+  still resetting at 4pm; no Opus review happened.
+- (2 Dec, afternoon) The user asked again for bug fixes, a Claude Code style right side, working websites and
+  web mode; done in a new session, not committed. The iframe is replaced by a real child webview
+  (`desktop/src/browser.rs`; Tauri `unstable`). `unstable` drops Tauri's edge resizing on Linux, restored in
+  `desktop/src/edges.rs`; use `get_window("main")`, not `get_webview_window("main")`. Anything floating over
+  the right panel needs `data-covers`, or the page is drawn over it. `LiveFrameTab.tsx` is now unused. The
+  earlier CSP loosening in `desktop/tauri.conf.json` (frame-src and remote img-src) was removed with the user's OK.

@@ -214,7 +214,12 @@ impl Service {
             deck.store.audit(c.id, "you", "searched the web", &deck_core::memory::shorten(prompt, 200))?;
             // Only the question leaves this computer: no challenge files, notes or target.
             Request {
-                system: deck_core::assistant::WEB_SYSTEM.to_string(),
+                system: if args["spoken"] == true {
+                    deck_core::assistant::WEB_SYSTEM
+                } else {
+                    deck_core::assistant::WEB_TYPED_SYSTEM
+                }
+                .to_string(),
                 prompt: deck_core::memory::shorten(prompt, 1_000),
                 image: None,
                 schema: None,

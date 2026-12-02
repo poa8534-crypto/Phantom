@@ -36,6 +36,9 @@ interface VoiceStageProps {
   mic?: string;
   /** How the last sentence feels: the orb's colour follows it. */
   mood?: Mood;
+  /** Width of whatever else is docked to the right edge (the tools panel),
+   * so this card sits to its left instead of covering it. */
+  dockOffsetRight?: number;
 }
 
 const ORB = 320;
@@ -48,7 +51,7 @@ const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
  * blurred background. While agents work, it glides to a card at the side and
  * says what is going on.
  */
-export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn, echoCancel, onEchoCancel, mic, mood = 'calm' }: VoiceStageProps) {
+export function VoiceStage({ mode, state, caption, level, theme, tasks, transcript, onStop, onEndVoice, bargeIn, onBargeIn, echoCancel, onEchoCancel, mic, mood = 'calm', dockOffsetRight = 0 }: VoiceStageProps) {
   const [win, setWin] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const onResize = () => setWin({ w: window.innerWidth, h: window.innerHeight });
@@ -67,10 +70,12 @@ export function VoiceStage({ mode, state, caption, level, theme, tasks, transcri
   if (mode === 'hidden') return null;
 
   const takeover = mode === 'takeover';
+  // The card moves left of the tools panel, but never off the window.
+  const offset = Math.max(0, Math.min(dockOffsetRight, win.w - DOCK_W - 32));
   // The orb is drawn once at ORB px and moved and scaled, never redrawn at a new size.
   const target = takeover
     ? { x: win.w / 2, y: TITLE_BAR + (win.h - TITLE_BAR) / 2 - 40, s: 1 }
-    : { x: win.w - 16 - DOCK_W + 16 + 48, y: TITLE_BAR + 12 + 16 + 48, s: 0.3 };
+    : { x: win.w - offset - 16 - DOCK_W + 16 + 48, y: TITLE_BAR + 12 + 16 + 48, s: 0.3 };
   const dark = theme === 'dark';
 
   return (
@@ -78,6 +83,7 @@ export function VoiceStage({ mode, state, caption, level, theme, tasks, transcri
       {/* The blurred backdrop. It is the one place a real blur is used. */}
       <div
         aria-hidden
+        data-covers={takeover || undefined}
         className="allow-blur fixed left-0 right-0 bottom-0 z-40 transition-opacity duration-500"
         style={{
           top: TITLE_BAR,
@@ -150,12 +156,13 @@ export function VoiceStage({ mode, state, caption, level, theme, tasks, transcri
 
       {/* The side card: what is going on while it works. */}
       <aside
+        data-covers={!takeover || undefined}
         aria-live="polite"
         aria-label="What the agents are doing"
         className="fixed z-40 rounded-2xl border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0f1513] shadow-2xl transition-opacity duration-500"
         style={{
           top: TITLE_BAR + 12,
-          right: 16,
+          right: 16 + offset,
           width: DOCK_W,
           opacity: takeover ? 0 : 1,
           pointerEvents: takeover ? 'none' : 'auto',

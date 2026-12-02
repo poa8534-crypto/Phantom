@@ -64,7 +64,7 @@ export function SecurityGuard() {
       </button>
 
       {open && (
-        <div className="fixed bottom-14 left-3 z-50 w-[min(28rem,calc(100vw-1.5rem))] max-h-[70vh] overflow-y-auto rounded-2xl smoked-glass-heavy border border-slate-200 dark:border-white/10 p-4 space-y-3 text-xs text-slate-700 dark:text-slate-200 shadow-xl">
+        <div data-covers className="fixed bottom-14 left-3 z-50 w-[min(28rem,calc(100vw-1.5rem))] max-h-[70vh] overflow-y-auto rounded-2xl smoked-glass-heavy border border-slate-200 dark:border-white/10 p-4 space-y-3 text-xs text-slate-700 dark:text-slate-200 shadow-xl">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Security</h3>
             <div className="flex items-center gap-2">

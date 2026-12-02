@@ -12,7 +12,7 @@ export const CATEGORIES = [
   'web', 'pwn', 'reverse', 'crypto', 'forensics', 'network', 'osint', 'stego', 'misc',
 ] as const;
 
-export type StudioTab = 'investigate' | 'web' | 'terminal' | 'shell' | 'graphs' | 'flags';
+export type StudioTab = 'investigate' | 'browser' | 'requests' | 'page' | 'terminal' | 'shell' | 'graphs' | 'flags';
 
 export type ChallengeCategory = (typeof CATEGORIES)[number];
 
