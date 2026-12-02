@@ -16,6 +16,9 @@ Commands, on stdin:
     {"cmd": "arm"} / {"cmd": "rearm"}  listen for the wake phrase only; nothing is recorded or transcribed until it is heard
     {"cmd": "disarm"}                 close the microphone
     {"cmd": "start"}                  open the microphone and start a conversation
+                                      (start, arm and rearm take an optional "mic": a node name, "" to pick one)
+    {"cmd": "mute"} / {"cmd": "unmute"}  close the microphone and keep it closed, whatever else is asked; open it again
+    {"cmd": "mics"}                   list the microphones
     {"cmd": "stop"}                   close the microphone
     {"cmd": "finish"}                 the turn is over: transcribe what was recorded
     {"cmd": "discard"}                it was noise: throw the recording away
@@ -699,12 +702,12 @@ def rank_source(name: str) -> int:
     return 2
 
 
-def pick_source() -> tuple[str, str] | None:
-    """The microphone to use, as (node name, description): a headset first, else the first real input."""
+def sources() -> list[tuple[str, str]]:
+    """Every microphone as (node name, description): a headset first, then USB, then the rest."""
     try:
         nodes = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout)
     except Exception:  # noqa: BLE001
-        return None
+        return []
     found = []
     for n in nodes:
         props = (n.get("info") or {}).get("props") or {}
@@ -712,7 +715,13 @@ def pick_source() -> tuple[str, str] | None:
         if props.get("media.class") == "Audio/Source" and not name.endswith(".monitor"):
             found.append((rank_source(name), name, str(props.get("node.description", name))))
     found.sort()
-    return (found[0][1], found[0][2]) if found else None
+    return [(name, label) for _, name, label in found]
+
+
+def pick_source(preferred: str = "") -> tuple[str, str] | None:
+    """The microphone you chose if it is there, else a headset first."""
+    found = sources()
+    return next((f for f in found if f[0] == preferred), found[0] if found else None)
 
 
 def _dump() -> list:
@@ -950,8 +959,42 @@ class Listener:
         self.address: str | None = None  # the Bluetooth headset in use, if that is the microphone
         self.lock = threading.Lock()
         self.utt = Utterance()
+        self.preferred = ""  # the microphone you chose; empty: pick one
+        self.muted = False  # while true, nothing opens the microphone
+        self.wanted: str | None = None  # what to listen for once unmuted
+
+    def request(self, mode: str, mic: str | None = None) -> None:
+        """Listen for `mode`, on `mic` if given. Remembered, not done, while muted."""
+        self.wanted = mode
+        if mic is not None and mic != self.preferred:
+            self.preferred = mic
+            if self.thread and self.thread.is_alive():
+                self.stop()  # opened again below, on the new one
+        if not self.muted:
+            self.start(mode)
+
+    def close(self) -> None:
+        """You turned listening off."""
+        self.wanted = None
+        self.stop()
+
+    def mute(self, on: bool) -> None:
+        if on and not self.muted:
+            # A conversation the wake phrase started is a conversation when it comes back.
+            if self.thread and self.thread.is_alive():
+                self.wanted = self.mode
+            self.muted = True
+            self.stop()  # the microphone is closed, not merely ignored
+            emit(event="muted", on=True)
+        elif not on and self.muted:
+            self.muted = False
+            emit(event="muted", on=False)
+            if self.wanted:
+                self.start(self.wanted)
 
     def start(self, mode: str = "talk") -> None:
+        if self.muted:
+            return
         if mode == "wake" and self.wake is None:
             emit(event="error", message="the wake word engine is not installed")  # never fall into talk mode by accident
             return
@@ -965,7 +1008,7 @@ class Listener:
         t0 = time.monotonic()
         timing: dict[str, int] = {}
         # Look again each time: a headset may have connected since the last time.
-        picked = ("test-file", "test audio") if os.environ.get("CTFDECK_TEST_AUDIO") else pick_source()
+        picked = ("test-file", "test audio") if os.environ.get("CTFDECK_TEST_AUDIO") else pick_source(self.preferred)
         timing["pick_ms"] = int((time.monotonic() - t0) * 1000)
         if not picked:
             emit(event="error", message="no microphone found")
@@ -1274,13 +1317,15 @@ def serve() -> None:
             msg = json.loads(line)
             cmd = msg.get("cmd")
             if cmd == "start":
-                listener.start("talk")
+                listener.request("talk", msg.get("mic"))
             elif cmd in ("arm", "rearm"):
-                listener.start("wake")
-            elif cmd == "disarm":
-                listener.stop()
-            elif cmd == "stop":
-                listener.stop()
+                listener.request("wake", msg.get("mic"))
+            elif cmd in ("disarm", "stop"):
+                listener.close()
+            elif cmd in ("mute", "unmute"):
+                listener.mute(cmd == "mute")
+            elif cmd == "mics":
+                emit(event="mics", list=[{"name": n, "label": label} for n, label in sources()])
             elif cmd == "finish":
                 listener.finish(int(msg.get("turn", 0)))
             elif cmd == "discard":

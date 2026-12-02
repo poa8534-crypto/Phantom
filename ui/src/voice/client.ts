@@ -23,15 +23,20 @@ export type VoiceEvent =
   | { event: 'interrupted'; id: number; spoken_text: string }
   | { event: 'error'; message: string }
   | { event: 'mic_lost' }
+  | { event: 'muted'; on: boolean }
+  | { event: 'mics'; list: { name: string; label: string }[] }
   | { event: 'exited' };
 
 /** What the worker is told. */
 export type VoiceCommand =
   | { cmd: 'warm' }
-  | { cmd: 'arm' }
-  | { cmd: 'rearm' }
+  | { cmd: 'arm'; mic?: string }
+  | { cmd: 'rearm'; mic?: string }
   | { cmd: 'disarm' }
-  | { cmd: 'start' }
+  | { cmd: 'start'; mic?: string }
+  | { cmd: 'mute' }
+  | { cmd: 'unmute' }
+  | { cmd: 'mics' }
   | { cmd: 'stop' }
   | { cmd: 'finish'; turn: number }
   | { cmd: 'discard' }

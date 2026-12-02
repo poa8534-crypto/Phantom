@@ -21,12 +21,12 @@ type Reply<T> = Result<T, String>;
 static OVERLAY_TURN: AtomicU64 = AtomicU64::new(0);
 
 /// What the window may tell the worker. Anything else is refused.
-const COMMANDS: [&str; 14] = [
-    "warm", "start", "stop", "arm", "rearm", "disarm", "finish", "discard", "speak", "speak_end", "stop_speaking", "barge_in", "echo_cancel", "quit",
+const COMMANDS: [&str; 17] = [
+    "warm", "start", "stop", "arm", "rearm", "disarm", "finish", "discard", "speak", "speak_end", "stop_speaking", "barge_in", "echo_cancel", "quit", "mute", "unmute", "mics",
 ];
 /// What the window may still send while the app is locked: the wake-word wait may go on, nothing is
 /// recorded for a question and nothing is spoken.
-const WHILE_LOCKED: [&str; 8] = ["warm", "arm", "rearm", "disarm", "stop", "discard", "stop_speaking", "quit"];
+const WHILE_LOCKED: [&str; 9] = ["warm", "arm", "rearm", "disarm", "stop", "discard", "stop_speaking", "quit", "mute"];
 /// The longest text sent to be spoken in one command.
 const MAX_SPEECH: usize = 1_500;
 

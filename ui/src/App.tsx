@@ -843,7 +843,6 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         mode={stageMode}
         state={stageState}
         caption={stageCaption || (stageMode === 'dock' ? 'Working…' : 'Listening…')}
-        level={stageLevel}
         theme={theme}
         tasks={tasks}
         transcript={demoVoice?.transcript ?? (voice.voiceOn ? voice.heard : undefined)}
@@ -851,9 +850,16 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         mic={voice.voiceOn ? voice.mic : undefined}
         mood={voice.mood}
         bargeIn={voice.bargeIn}
-        onBargeIn={voice.setBargeIn}
         echoCancel={voice.echoCancel}
-        onEchoCancel={voice.setEchoCancel}
+        onAudioMode={voice.setAudioMode}
+        mics={voice.mics}
+        chosenMic={voice.chosenMic}
+        onPickMic={voice.pickMic}
+        onListMics={voice.listMics}
+        muted={voice.muted}
+        onToggleMute={voice.toggleMute}
+        onToggleTheme={() => setLight((v) => !v)}
+        onStartVoice={voice.start}
         onStop={() => api.stop().catch((e) => showToast(String(e)))}
         onEndVoice={voice.stop}
         dockOffsetRight={(studioShown && !studioMax ? studioSize + 8 : 0) + barWidth}

@@ -312,3 +312,6 @@ Add at the bottom: time, who, what. Mark requests with **REQUEST** and answer th
 - (2 Dec, night) "Control": `crates/desktopctl` (shared with `harness/`, replaces `harness/src/mac.rs`),
   `crates/service/src/desktop.rs`, `ui/.../ControlModal.tsx`, `docs/DESKTOP_CONTROL.md`. Desktop suggestions are
   stored as proposals with program `@desktop`; keep them out of every automatic approval path.
+- (2 Dec, night) Voice screen now follows the owner's design (`VoiceStage.tsx`, `voiceScreen.css`,
+  `orb/ParticleSphere.tsx`). Voice worker: new `mute`, `unmute`, `mics` commands, and `start`/`arm`/`rearm` take `mic`.
+  While muted nothing opens the microphone.

@@ -8,6 +8,7 @@ import { ACKNOWLEDGEMENTS, moodOf, nextPace, paceIntent, PITCH, SPEED, type Mood
 import { api } from '../api';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
 import { savedVoice } from './voices';
+import { savedMic, saveMic } from './mics';
 import { voiceApi, type VoiceCommand, type VoiceEvent } from './client';
 import type { ChatMessage } from '../types';
 
@@ -78,6 +79,11 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   });
   const [lastMetrics, setLastMetrics] = useState<TurnMetrics | null>(null);
   const [mic, setMic] = useState('');
+  const [mics, setMics] = useState<{ name: string; label: string }[]>([]);
+  const [chosenMic, setChosenMic] = useState(savedMic);
+  const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
+  mutedRef.current = muted;
   const [mood, setMood] = useState<Mood>('calm');
   // Room speakers instead of a headset: take its own voice out of the microphone (off unless the owner turns it on).
   const [echoCancel, setEchoCancelState] = useState(() => {
@@ -134,8 +140,13 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   // handled on its own thread, so without this a "stop" could overtake the sentences before it.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const send = useCallback((cmd: VoiceCommand) => {
-    // Every sentence carries the voice chosen in Settings.
-    const out: VoiceCommand = cmd.cmd === 'speak' ? { ...cmd, voice: savedVoice() } : cmd;
+    // Every sentence carries the voice chosen in Settings, every request to listen the chosen microphone.
+    const out: VoiceCommand =
+      cmd.cmd === 'speak'
+        ? { ...cmd, voice: savedVoice() }
+        : cmd.cmd === 'start' || cmd.cmd === 'arm' || cmd.cmd === 'rearm'
+          ? { ...cmd, mic: savedMic() }
+          : cmd;
     queue.current = queue.current.then(() => voiceApi.send(out)).catch((e) => notice.current(String(e)));
   }, []);
 
@@ -306,6 +317,13 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         case 'source':
           setMic(e.description);
           break;
+        case 'mics':
+          setMics(e.list);
+          break;
+        case 'muted':
+          mutedRef.current = e.on;
+          setMuted(e.on);
+          break;
         case 'listening':
           setLive(true);
           rearmTries.current = 0; // the microphone is live again
@@ -324,7 +342,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         case 'level':
           if (e.level > 0.15) heardSomething.current = true;
           // The microphone's own pace is a steadier clock than a timer: browsers slow timers in a window that is not in front.
-          if (state.current.voiceOn && at - lastTick.current >= 40) {
+          if (state.current.voiceOn && !mutedRef.current && at - lastTick.current >= 40) {
             lastTick.current = at;
             d({ type: 'tick', at });
           }
@@ -380,6 +398,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           }
           break;
         case 'exited':
+          mutedRef.current = false; // a new engine starts unmuted
+          setMuted(false);
           state.current = initialTurn();
           setTurn(state.current);
           setLive(false);
@@ -403,8 +423,10 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       .status()
       .then((s) => {
         if (!s.available) return;
-        // Left on last time: listen for the wake phrase as soon as the app opens.
-        return voiceApi.send({ cmd: alwaysOnRef.current ? 'arm' : 'warm' });
+        // The engine can outlive this window: a mute left from before must not silently deafen it.
+        // Then, if left on last time, listen for the wake phrase as soon as the app opens.
+        // A refusal (the app is locked) must not stop the listening that follows.
+        return voiceApi.send({ cmd: 'unmute' }).catch(() => {}).then(() => voiceApi.send({ cmd: alwaysOnRef.current ? 'arm' : 'warm', ...(alwaysOnRef.current ? { mic: savedMic() } : {}) }));
       })
       .catch(() => {
         /* not the desktop app, or voice is not installed: nothing to warm */
@@ -414,7 +436,9 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   // The turn timer: decides when you have finished speaking, and when you interrupt.
   useEffect(() => {
     if (!turn.voiceOn) return;
-    const timer = setInterval(() => dispatchRef.current({ type: 'tick', at: performance.now() }), 50);
+    const timer = setInterval(() => {
+      if (!mutedRef.current) dispatchRef.current({ type: 'tick', at: performance.now() });
+    }, 50);
     return () => clearInterval(timer);
   }, [turn.voiceOn]);
 
@@ -511,6 +535,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     heardSomething.current = false;
     // 'start' first: it launches the worker. A setting sent before it would have nothing to reach.
     send({ cmd: 'start' });
+    send({ cmd: 'mics' });
     send({ cmd: 'barge_in', on: bargeIn, force: bargeForced() });
     send({ cmd: 'echo_cancel', on: echoCancel });
     // Silence for the first seconds usually means the wrong microphone, not a quiet room.
@@ -523,9 +548,16 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
 
   const stop = useCallback(() => {
     spokeRef.current = false;
+    if (greetTimer.current) clearTimeout(greetTimer.current);
     send({ cmd: 'stop_speaking' });
     // With always-on listening the microphone stays open and goes back to waiting for the wake phrase.
     send({ cmd: alwaysOnRef.current ? 'rearm' : 'stop' });
+    // Mute belongs to this conversation. Unmuted after the line above, so it opens only as that asked.
+    if (mutedRef.current) {
+      mutedRef.current = false;
+      setMuted(false);
+      send({ cmd: 'unmute' });
+    }
     state.current = step(state.current, { type: 'voice-off' }).state;
     setTurn(state.current);
     setLive(false);
@@ -536,6 +568,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   useEffect(() => {
     liveRef.current = live;
   }, [live]);
+
+  const greetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   /** The opening line: say it, then listen a few seconds with no wake phrase. Silence just closes the microphone. */
   const greet = useCallback(
@@ -548,8 +582,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
       sayNow(text);
       // About 8 seconds after it has finished talking (its words take a few seconds themselves).
       const words = text.split(/\s+/).length;
-      setTimeout(() => {
-        if (state.current.voiceOn && !spokeRef.current && state.current.phase !== 'thinking') stop();
+      greetTimer.current = setTimeout(() => {
+        if (state.current.voiceOn && !spokeRef.current && !mutedRef.current && state.current.phase !== 'thinking') stop();
       }, 8000 + words * 450);
     },
     [start, sayNow, stop],
@@ -609,6 +643,58 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     [send],
   );
 
+  const toggleMute = useCallback(() => {
+    if (!state.current.voiceOn) return;
+    const on = !mutedRef.current;
+    mutedRef.current = on;
+    setMuted(on);
+    // Words half said when you muted are dropped, not sent.
+    if (on && (state.current.phase === 'hearing' || state.current.phase === 'endpointing')) {
+      state.current = step(initialTurn(), { type: 'voice-on' }).state;
+      setTurn(state.current);
+    }
+    level.current = 0;
+    if (!on) setLive(false);
+    send({ cmd: on ? 'mute' : 'unmute' });
+  }, [level, send]);
+
+  /** The list is asked for each time it is opened: a headset may have connected since. */
+  const listMics = useCallback(() => send({ cmd: 'mics' }), [send]);
+
+  const pickMic = useCallback(
+    (name: string) => {
+      saveMic(name);
+      setChosenMic(name);
+      setMic('');
+      if (!mutedRef.current) setLive(false);
+      // Choosing a microphone must not switch listening on.
+      if (state.current.voiceOn) send({ cmd: 'start' });
+      else if (alwaysOnRef.current) send({ cmd: 'arm' });
+    },
+    [send],
+  );
+
+  /** One choice for how you hear it: headphones, or speakers with the echo taken out. */
+  const setAudioMode = useCallback(
+    (mode: 'headphones' | 'speakers') => {
+      if (mode === 'headphones') {
+        setBargeIn(true);
+        setEchoCancel(false);
+        return;
+      }
+      setEchoCancel(true);
+      // Interrupting stays on, but only works once the echo is taken out: not forced.
+      setBargeInState(true);
+      try {
+        localStorage.removeItem('ctfdeck.bargeIn');
+      } catch {
+        /* storage unavailable */
+      }
+      send({ cmd: 'barge_in', on: true, force: false });
+    },
+    [send, setBargeIn, setEchoCancel],
+  );
+
   // Settings: the pace (the same one "talk faster" changes) and a sample in the chosen voice.
   const getPace = useCallback(() => pace.current, []);
   const setPace = useCallback((value: number) => {
@@ -634,8 +720,15 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     voiceOn: turn.voiceOn,
     phase: turn.phase,
     // Until the microphone is live, say so: it is not listening yet, and nothing said now is heard.
-    orbState: turn.voiceOn && !live ? ('connecting' as const) : orbFor(turn.phase),
-    caption: turn.voiceOn && !live ? 'Getting ready… wait a moment' : CAPTIONS[turn.phase],
+    orbState: turn.voiceOn && !live && !muted ? ('connecting' as const) : orbFor(turn.phase),
+    caption: muted && turn.phase !== 'speaking' && turn.phase !== 'thinking' ? 'Microphone muted' : turn.voiceOn && !live && !muted ? 'Getting ready… wait a moment' : CAPTIONS[turn.phase],
+    muted,
+    toggleMute,
+    mics,
+    chosenMic,
+    pickMic,
+    listMics,
+    setAudioMode,
     live,
     heard,
     said,
