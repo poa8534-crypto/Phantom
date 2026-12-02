@@ -8,7 +8,6 @@ import { paneForKey } from './components/studio/panes';
 import { SecurityGuard } from './components/SecurityGuard';
 import { firstToday, launchGreeting, partOfDay } from './greeting';
 import { Sidebar } from './components/Sidebar';
-import { openIntent } from './browser/intent';
 import { Subtitles } from './components/Subtitles';
 import { Outputs, REPORTS_CHANGED } from './components/Outputs';
 import { AgentsMap, nodesOf } from './components/AgentsMap';
@@ -280,13 +279,6 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   /** Returns false if it failed, so the question can be put back. */
   const handleSendCommand = async (prompt: string, imageBase64?: string, web = false, onStart?: (challengeId: string) => boolean) => {
     if (isBusy || running) return false;
-    // "Open this link in the browser": done here, in the app's own Browser tab. A model cannot open anything.
-    const wanted = openIntent(prompt, home ? '' : (activeChallenge?.targetUrl ?? ''));
-    if (wanted && !imageBase64 && !web) {
-      openLink(wanted);
-      showToast('Opened in the Browser tab');
-      return true;
-    }
     let targetId = home ? null : (activeChallenge?.id ?? null);
     if (home) {
       // A real new challenge, not whatever happened to be open last: give it
@@ -390,7 +382,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         const r = await api.investigate(activeId0, 'analyst');
         // The report is designed by the model while this is said, and appears under Outputs when it is done.
         const asked = api
-          .reportAi(activeId0)
+          .reportAi(activeId0, modelId)
           .catch(() => api.reportPdf(activeId0)) // offline, or no Claude: the standard report
           .then(() => {
             window.dispatchEvent(new Event(REPORTS_CHANGED));
@@ -411,6 +403,19 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       }
     })();
   }, [activeId0, pending0, done0, scanning]);
+  // The model asked to show a page, and the backend allowed it (the target, or an address you wrote). Once per reply.
+  useEffect(() => {
+    const stop = api.onOpenUrl((id, url) => {
+      setBrowserRequest((old) => ({ url, n: (old?.n ?? 0) + 1 }));
+      setActiveTab('browser');
+      setStudioOpen(true);
+      showToast(`Opened in the Browser: ${url}`);
+      void id;
+    });
+    return () => {
+      stop.then((f) => f());
+    };
+  }, [setStudioOpen]);
   // Esc closes the microphone it opened.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

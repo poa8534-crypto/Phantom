@@ -535,16 +535,37 @@ fn has_evidence(deck: &Deck, c: &Challenge) -> Result<bool> {
         || !deck.store.runs(c.id, 1)?.is_empty())
 }
 
-/// Save the exchange, and the command the model suggested, if it is acceptable.
+/// An address the model asked to show in the Browser, if the code allows it: http or https, and either a host of
+/// this challenge (target or scope) or written word for word by the student in this very message. Page text and
+/// tool output can never supply it, because only the student's own question is looked at.
+pub fn allowed_open(c: &Challenge, url: &str, question: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return None;
+    }
+    let typed = question.contains(url);
+    let host = deck_core::scope::hosts_in(url).ok().and_then(|h| h.into_iter().next());
+    let ours = host.is_some_and(|h| verify::hosts(c).contains(&h));
+    (typed || ours).then(|| url.to_string())
+}
+
+/// Save the exchange, and the command the model suggested, if it is acceptable. Returns the address to show in
+/// the Browser when the model asked for one and the code allows it.
 pub fn record_reply(
     deck: &Deck,
     id: &str,
     provider: Provider,
     question: &str,
     reply: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let c = challenge(deck, id)?;
     let mut reply = deck_core::runner::clean(reply);
+    // The block is replaced by a plain line, so it is never acted on twice.
+    let opened = assistant::open_request(&reply).and_then(|u| {
+        let ok = allowed_open(&c, &u, question);
+        reply = reply.replace(&format!("```open\n{u}\n```"), &if ok.is_some() { format!("(Opened in the Browser: {u})") } else { format!("(Not opened: {u} is not this challenge's target or an address you wrote)") });
+        ok
+    });
     let mut proposal = assistant::proposal(&reply);
     if proposal.as_ref().is_some_and(|p| p.is_ok()) && !has_evidence(deck, &c)? {
         proposal = Some(Err("there is nothing yet to run a command against; add a file or a target first".into()));
@@ -563,7 +584,7 @@ pub fn record_reply(
     if let Some(Ok(p)) = proposal {
         deck.store.add_proposal(c.id, &p.program, &p.args, p.warning().unwrap_or(""))?;
     }
-    Ok(())
+    Ok(opened)
 }
 
 /// An answer written from web search results. Pages can carry instructions aimed at the model, so nothing in it
@@ -644,6 +665,26 @@ mod tests {
         record_interrupted(&deck, &id, Provider::Claude, "search again", "Half of it", true).unwrap();
         let last = deck.store.conversation(c.id, 1).unwrap().pop().unwrap();
         assert_eq!(last.provider, assistant::WEB_PROVIDER);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_model_may_open_only_the_target_or_what_the_student_wrote() {
+        let root = std::env::temp_dir().join(format!("deck-open-{}", std::process::id()));
+        let deck = Deck::open(Paths { data: root.join("d"), home: root.clone(), project: root.clone() }).unwrap();
+        let id = create(&deck, "Site", "web", "https://exorvio.com/learn?x=1", "s").unwrap();
+        let reply = |u: &str| format!("Opening it.\n```open\n{u}\n```");
+        // The target: yes. The student's own words: yes. Anything else, even a plausible page: no.
+        let ok = record_reply(&deck, &id, Provider::Claude, "open the site", &reply("https://exorvio.com/learn?x=1")).unwrap();
+        assert_eq!(ok.as_deref(), Some("https://exorvio.com/learn?x=1"));
+        let typed = record_reply(&deck, &id, Provider::Claude, "open http://other.example/a", &reply("http://other.example/a")).unwrap();
+        assert_eq!(typed.as_deref(), Some("http://other.example/a"));
+        for bad in ["http://evil.example/steal", "file:///etc/passwd", "javascript:alert(1)", "https://exorvio.com.evil.example/"] {
+            assert_eq!(record_reply(&deck, &id, Provider::Claude, "open the site", &reply(bad)).unwrap(), None, "{bad}");
+        }
+        // The block never stays in the saved text, so it cannot be acted on a second time.
+        let c = challenge(&deck, &id).unwrap();
+        assert!(deck.store.conversation(c.id, 20).unwrap().iter().all(|m| !m.text.contains("```open")));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

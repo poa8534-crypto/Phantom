@@ -349,7 +349,8 @@ pub fn brief(store: &Store, c: &Challenge, today: &str) -> Result<String> {
         }
         State::NoTarget => String::new(),
         _ => "\nThe student has not confirmed that this target may be tested. Explain in words only and propose \
-              no command that touches it.\n"
+              no command that touches it. Showing the target page in the Browser (an ```open block) is allowed when \
+              the student asks: that is the student looking at a page, not a test by you.\n"
             .into(),
     })
 }

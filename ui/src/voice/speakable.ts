@@ -40,7 +40,7 @@ export function speakable(reply: string, opts: { pointers?: boolean } = {}): str
   reply = reply.replace(/^\s*SRC:.*$/gm, ' ');
   let text = reply.replace(FENCE, (_all, lang: string) => {
     if (lang === 'run') hasCommand = true;
-    else hasCode = true;
+    else if (lang !== 'open') hasCode = true; // an address to show in the Browser is not code to read out
     return ' ';
   });
   // Code indented four spaces (or a tab) is code too, unless it is a nested list item.

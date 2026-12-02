@@ -86,7 +86,7 @@ export interface ReportFile {
 
 export const api = {
   reportPdf: (id: string) => call<{ name: string; reports: ReportFile[] }>('report_pdf', { id }),
-  reportAi: (id: string) => call<{ name: string; fallback: boolean; problems?: string[]; score?: { score: number }; reports: ReportFile[] }>('report_ai', { id }),
+  reportAi: (id: string, model: string) => call<{ name: string; fallback: boolean; problems?: string[]; score?: { score: number }; reports: ReportFile[] }>('report_ai', { id, model }),
   rateReport: (id: string, name: string, good: boolean) => call<null>('rate_report', { id, name, good }),
   reports: (id: string) => call<{ reports: ReportFile[] }>('reports', { id }),
   openReport: (id: string, name: string) => call<null>('open_report', { id, name }),
@@ -167,6 +167,9 @@ export const api = {
   /** Pieces of the model's reply while it is being written. */
   onReply: (handler: (id: string, text: string) => void) =>
     listen<{ id: string; text: string }>('reply', (e) => handler(e.payload.id, e.payload.text)),
+  /** The model asked to show a page, and the backend allowed it. */
+  onOpenUrl: (handler: (id: string, url: string) => void) =>
+    listen<{ id: string; url: string }>('open_url', (e) => handler(e.payload.id, e.payload.url)),
   /** Output of a tool while it runs. */
   onOutput: (handler: (id: string, text: string) => void) =>
     listen<{ id: string; text: string }>('output', (e) => handler(e.payload.id, e.payload.text)),

@@ -10,6 +10,8 @@ interface Props {
   /** Run a long backend action; the app shows its result and blocks others. */
   onWork: (action: () => Promise<unknown>, done: string) => Promise<boolean>;
   onToast: (message: string) => void;
+  /** The runner chosen in the right bar: it designs the report. A local one sends nothing out. */
+  modelId: string;
 }
 
 const ROLES: [string, string][] = [
@@ -25,7 +27,7 @@ const STATUS_COLOUR = {
   rejected: 'text-red-600 dark:text-red-400',
 };
 
-export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
+export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: Props) {
   const [routing, setRouting] = useState<Routing | null>(null);
   const [showAgents, setShowAgents] = useState(false);
   const [agent, setAgent] = useState('');
@@ -179,9 +181,9 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
             type="button"
             className={button}
             disabled={busy}
-            title="Claude designs the layout and wording; Phantom checks every number against the record and draws the charts. Sends the recorded facts to Claude."
+            title="The chosen runner designs the layout and wording; Phantom checks every number against the record and draws the charts. Claude is sent the recorded facts; Qwen and Inkling stay on this computer."
             onClick={() => onWork(async () => {
-              const r = await api.reportAi(id);
+              const r = await api.reportAi(id, modelId);
               window.dispatchEvent(new Event(REPORTS_CHANGED));
               if (r.fallback) onToast(`The model's design was not usable (${r.problems?.[0] ?? 'unknown'}), so the standard report was made.`);
               await api.openReport(id, r.name).catch(() => undefined);

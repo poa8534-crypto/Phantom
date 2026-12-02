@@ -45,7 +45,7 @@ fn odd(c: char) -> bool {
 
 /// Host names and addresses named anywhere in one word of a command. An error means the word hides
 /// where it goes (odd characters before `@`, a non-standard numeric address).
-pub(crate) fn hosts_in(word: &str) -> Result<Vec<String>, String> {
+pub fn hosts_in(word: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     for (at, _) in word.match_indices("://") {
         // A word that is a URL from its first character is read exactly as curl reads it: the host

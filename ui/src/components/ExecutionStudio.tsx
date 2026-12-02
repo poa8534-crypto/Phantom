@@ -62,7 +62,7 @@ export function ExecutionStudio(props: ExecutionStudioProps) {
           />
         );
       case 'investigate':
-        return <InvestigationTab challenge={challenge} busy={props.isBusy || props.running} onWork={props.onWork} onToast={props.onToast} />;
+        return <InvestigationTab challenge={challenge} busy={props.isBusy || props.running} onWork={props.onWork} onToast={props.onToast} modelId={props.modelId} />;
       case 'requests':
         return <RequestLab challenge={challenge} onUpdate={props.onUpdate} onToast={props.onToast} />;
       case 'shell':

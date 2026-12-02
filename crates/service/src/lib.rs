@@ -97,57 +97,76 @@ impl Service {
         lock(&self.deck).paths.data.clone()
     }
 
-    /// Ask Claude for a report spec, check it, draw it, let it look at its own page once, keep the better one.
+    /// One model's attempt at a report design, with the switches the research harness turns on and off.
+    pub fn design(&self, provider: Provider, facts: &Value, examples: &[Value], o: &DesignOptions) -> Result<Design> {
+        let started = Instant::now();
+        let local = provider != Provider::Claude;
+        let mut out = Design::default();
+        let mut problems: Vec<String> = Vec::new();
+        let tries = if o.repair { 2 } else { 1 };
+        for _ in 0..tries {
+            let request = Request {
+                system: bridge::report_ai::system(),
+                prompt: bridge::report_ai::prompt(facts, if o.examples { examples } else { &[] }, &problems),
+                image: None,
+                // Claude cannot be constrained to a schema; a local server enforces it while it writes.
+                schema: (local && o.schema).then(bridge::report_ai::schema),
+                cancel: self.stop.clone(),
+                web: false,
+                model: (!local).then_some(deck_core::llm::SONNET),
+            };
+            let reply = self.ask_model(provider, &request, &mut |_| {})?;
+            out.attempts += 1;
+            out.raw.push(reply.clone());
+            match bridge::report_ai::parse(&reply) {
+                Ok(spec) => {
+                    problems = bridge::report_ai::check(&spec, facts);
+                    out.first_try_clean = out.first_try_clean.or(Some(problems.is_empty()));
+                    out.spec = Some(spec);
+                }
+                Err(e) => {
+                    problems = vec![e];
+                    out.first_try_clean = out.first_try_clean.or(Some(false));
+                    out.spec = None;
+                }
+            }
+            if problems.is_empty() {
+                break;
+            }
+        }
+        out.problems = problems;
+        if !out.problems.is_empty() {
+            out.spec = None;
+        }
+        out.ms = started.elapsed().as_millis();
+        Ok(out)
+    }
+
+    /// A model designs the report; this program checks it against the facts and draws it. `model` is Claude or a
+    /// local model: a local one never sends anything out, so it is allowed even when the work must stay local.
     fn report_ai(&self, args: &Value) -> Result<Value> {
         let _turn = self.claim()?;
         let id = text(args, "id")?;
+        let provider = args["model"].as_str().and_then(Provider::parse).unwrap_or(Provider::Claude);
         self.stop.store(false, Ordering::SeqCst);
         let (c, facts, examples) = {
             let deck = lock(&self.deck);
             let c = bridge::challenge(&deck, id)?;
-            if bridge::investigate::must_stay_local(&deck, &c)? {
-                return Err("this work must stay on your computer: the model-designed report sends the recorded facts to Claude. Use the standard report.".into());
+            if provider == Provider::Claude && bridge::investigate::must_stay_local(&deck, &c)? {
+                return Err("this work must stay on your computer: choose Qwen or Inkling as the runner, or use the standard report.".into());
             }
-            deck.store.audit(c.id, "you", "asked the model to design a report", "recorded facts sent to Claude")?;
-            let facts = bridge::report_ai::facts(&deck, &c)?;
-            let examples = bridge::report_ai::examples(&deck, 2);
-            (c, facts, examples)
+            let sent = if provider == Provider::Claude { "recorded facts sent to Claude" } else { "designed on this computer" };
+            deck.store.audit(c.id, "you", "asked a model to design a report", sent)?;
+            (c.clone(), bridge::report_ai::facts(&deck, &c)?, bridge::report_ai::examples(&deck, 2))
         };
-        let ask = |prompt: String, image: Option<Vec<u8>>| -> Result<String> {
-            let request = Request {
-                system: bridge::report_ai::system(),
-                prompt,
-                image,
-                schema: None,
-                cancel: self.stop.clone(),
-                web: false,
-                model: Some(deck_core::llm::SONNET),
-            };
-            self.ask_model(Provider::Claude, &request, &mut |_| {})
-        };
-        // Up to two tries: the second one is told exactly what was wrong with the first.
-        let mut problems: Vec<String> = Vec::new();
-        let mut accepted: Option<Value> = None;
-        for _ in 0..2 {
-            let reply = ask(bridge::report_ai::prompt(&facts, &examples, &problems), None)?;
-            match bridge::report_ai::parse(&reply) {
-                Ok(spec) => {
-                    problems = bridge::report_ai::check(&spec, &facts);
-                    if problems.is_empty() {
-                        accepted = Some(spec);
-                        break;
-                    }
-                }
-                Err(e) => problems = vec![e],
-            }
-        }
+        let design = self.design(provider, &facts, &examples, &DesignOptions::default())?;
         let deck = lock(&self.deck);
         let base = format!("report-{}", bridge::report::stamp());
-        let Some(mut spec) = accepted else {
+        let Some(mut spec) = design.spec.clone() else {
             // The model did not deliver a usable design: the standard report is made instead, and says so.
             let name = bridge::report::make(&deck, &c)?;
-            bridge::report_ai::log_score(&deck, &json!({"report": name, "mode": "fallback", "problems": problems, "at": deck_core::store::now()}))?;
-            return Ok(json!({"name": name, "fallback": true, "problems": problems, "reports": Self::report_rows(bridge::report::list(&deck, c.id)?)}));
+            bridge::report_ai::log_score(&deck, &json!({"report": name, "mode": "fallback", "model": provider.name(), "problems": design.problems, "at": deck_core::store::now()}))?;
+            return Ok(json!({"name": name, "fallback": true, "problems": design.problems, "reports": Self::report_rows(bridge::report::list(&deck, c.id)?)}));
         };
         let mut name = bridge::report::make_from(&deck, &c, &bridge::report_ai::render(&deck, &c, &spec, &facts)?, &base)?;
         // The model looks at page one of what it designed, once, and may revise.
@@ -164,14 +183,20 @@ impl Service {
         let mut reviewed = false;
         if let Some(jpeg) = jpeg {
             drop(deck);
-            let again = ask(
-                format!(
+            let request = Request {
+                system: bridge::report_ai::system(),
+                prompt: format!(
                     "{}\n## Page 1 of the report you designed is attached. Look at it. If the layout has a real problem (a missing summary, a chart that does not help, a wall of text), answer with a revised spec; if it is good, answer with the same spec.\n## Your spec\n{}\n",
                     bridge::report_ai::prompt(&facts, &[], &[]),
                     spec
                 ),
-                Some(jpeg),
-            );
+                image: Some(jpeg),
+                schema: (provider != Provider::Claude).then(bridge::report_ai::schema),
+                cancel: self.stop.clone(),
+                web: false,
+                model: (provider == Provider::Claude).then_some(deck_core::llm::SONNET),
+            };
+            let again = self.ask_model(provider, &request, &mut |_| {});
             let deck = lock(&self.deck);
             if let Ok(reply) = again
                 && let Ok(revised) = bridge::report_ai::parse(&reply)
@@ -191,8 +216,8 @@ impl Service {
             .unwrap_or(0);
         let score = bridge::report_ai::score(&spec, &facts, &[], pages);
         std::fs::write(folder.join(name.replace(".pdf", ".spec.json")), serde_json::to_string_pretty(&spec)?)?;
-        bridge::report_ai::log_score(&deck, &json!({"report": name, "mode": "model", "revised_after_looking": reviewed, "score": score, "at": deck_core::store::now()}))?;
-        Ok(json!({"name": name, "fallback": false, "score": score, "reports": Self::report_rows(bridge::report::list(&deck, c.id)?)}))
+        bridge::report_ai::log_score(&deck, &json!({"report": name, "mode": "model", "model": provider.name(), "attempts": design.attempts, "revised_after_looking": reviewed, "score": score, "ms": design.ms, "at": deck_core::store::now()}))?;
+        Ok(json!({"name": name, "fallback": false, "revised": reviewed, "attempts": design.attempts, "score": score, "reports": Self::report_rows(bridge::report::list(&deck, c.id)?)}))
     }
 
     fn report_rows(list: Vec<(String, u64, i64)>) -> Vec<Value> {
@@ -411,7 +436,9 @@ impl Service {
         if web {
             bridge::record_web_reply(&lock(&self.deck), id, prompt, &reply)?;
         } else {
-            bridge::record_reply(&lock(&self.deck), id, provider, prompt, &reply)?;
+            if let Some(url) = bridge::record_reply(&lock(&self.deck), id, provider, prompt, &reply)? {
+                emit("open_url", json!({"id": id, "url": url}));
+            }
         }
         self.view(id)
     }
@@ -835,6 +862,38 @@ impl Service {
 }
 
 #[cfg(test)]
+mod research;
+
+/// Switches for one report-design attempt. The default is the full method.
+#[derive(Clone, Copy)]
+pub struct DesignOptions {
+    /// Constrain a local model to the spec's schema while it writes.
+    pub schema: bool,
+    /// On a failed check, show the model the problems and let it try once more.
+    pub repair: bool,
+    /// Show the model reports you rated good.
+    pub examples: bool,
+}
+
+impl Default for DesignOptions {
+    fn default() -> Self {
+        Self { schema: true, repair: true, examples: true }
+    }
+}
+
+/// What one attempt produced. `spec` is set only when it passed every check.
+#[derive(Default)]
+pub struct Design {
+    pub spec: Option<Value>,
+    pub problems: Vec<String>,
+    pub attempts: usize,
+    /// Whether the very first reply already passed.
+    pub first_try_clean: Option<bool>,
+    pub raw: Vec<String>,
+    pub ms: u128,
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -860,9 +919,16 @@ mod tests {
         assert!(flag2.load(Ordering::SeqCst) && service.stop.load(Ordering::SeqCst));
     }
 
-    fn with_findings(name: &str) -> (std::path::PathBuf, Service, String) {
+    pub(super) fn with_findings(name: &str) -> (std::path::PathBuf, Service, String) {
         let root = std::env::temp_dir().join(format!("deck-{name}-{}", std::process::id()));
-        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        // The real home and project, so a test with a real local model can find its server and scripts.
+        let real = name.contains("real") || name.starts_with("open-");
+        let (home, project) = if real {
+            (std::path::PathBuf::from(std::env::var_os("HOME").unwrap()), std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        } else {
+            (root.clone(), root.clone())
+        };
+        let paths = Paths { data: root.join("d"), home, project };
         let service = Service::open_unlocked(paths).unwrap();
         let quiet = |_: &str, _: Value| {};
         let made = service.call("create_challenge", &json!({"name": "site", "category": "web", "target": "http://10.0.0.5", "statement": "s"}), true, &quiet).unwrap();
@@ -907,6 +973,33 @@ mod tests {
             std::fs::copy(path, out).unwrap();
         }
         assert!(r["name"].as_str().unwrap().ends_with(".pdf"));
+    }
+
+    /// Real models: `cargo test -p deck-service real_model_opens -- --ignored --nocapture` (Claude needs its login,
+    /// Inkling needs its server on port 8137 and Qwen stopped).
+    #[test]
+    #[ignore]
+    fn real_model_opens_the_browser() {
+        for model in ["claude", "inkling"] {
+            let (root, service, id) = with_findings(&format!("open-{model}"));
+            let seen = std::sync::Mutex::new(Vec::<Value>::new());
+            let emit = |name: &str, v: Value| {
+                if name == "open_url" {
+                    seen.lock().unwrap().push(v);
+                }
+            };
+            let prompt = "open this link in the in-browser tool";
+            let r = service.call("ask", &json!({"id": id, "model": model, "prompt": prompt, "web": false, "spoken": false}), true, &emit);
+            let opened = seen.lock().unwrap().clone();
+            println!("{model}: {:?} -> {opened:?}", r.as_ref().map(|_| "ok").map_err(|e| e.to_string()));
+            if let Ok(v) = &r {
+                println!("reply: {}", v["messages"].as_array().and_then(|m| m.last()).map_or("", |m| m["text"].as_str().unwrap_or("")));
+            }
+            assert!(r.is_ok(), "{model}: {r:?}");
+            assert_eq!(opened.len(), 1, "{model} did not ask to open the page: {opened:?}");
+            assert_eq!(opened[0]["url"], "http://10.0.0.5", "{model}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

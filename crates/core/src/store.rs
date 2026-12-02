@@ -698,6 +698,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Remove a challenge's findings, runs and flags. For the research harness's fixtures only.
+    #[doc(hidden)]
+    pub fn clear_for_research(&self, challenge: i64) {
+        for table in ["findings", "runs", "flags"] {
+            let _ = self.db.execute(&format!("DELETE FROM {table} WHERE challenge_id = ?1"), [challenge]);
+        }
+    }
+
     /// Rate a finding. `by` is `model` or `you`; a model never overwrites a rating you gave.
     pub fn set_severity(&self, challenge: i64, finding: i64, severity: &str, by: &str) -> Result<()> {
         if !SEVERITIES.contains(&severity) || !matches!(by, "model" | "you") {

@@ -16,6 +16,10 @@ Only target the files and hosts of this challenge. Never denial of service, and 
 against a remote server. No password guessing and no destructive commands unless a note below says
 the confirmed target of this CTF allows them.
 Never invent a flag: report one only if it appears in real output.
+The app has a Browser tab (a real page view), Terminal, Plan and Flags. To show a page in the Browser, put its
+address alone in a block that starts with ```open and ends with ```; it works only for this challenge's target or an
+address the student wrote in this message, and you cannot open anything else. Only the student answers the
+permission card.
 Your speaking pace is set by the app: never say you cannot change it. If asked to talk faster or slower,
 say the student can just say \"talk faster\", \"slow down\" or \"normal speed\".";
 
@@ -110,6 +114,22 @@ pub fn proposal(reply: &str) -> Option<Result<Proposal, String>> {
     Some(parse(line))
 }
 
+/// The address in the first ```open block, if the block holds exactly one line.
+pub fn open_request(reply: &str) -> Option<String> {
+    let mut lines = reply.lines().skip_while(|l| l.trim() != "```open");
+    lines.next()?;
+    let mut body = Vec::new();
+    for l in lines {
+        if l.trim() == "```" {
+            break;
+        }
+        if !l.trim().is_empty() {
+            body.push(l.trim().to_string());
+        }
+    }
+    (body.len() == 1).then(|| body.remove(0))
+}
+
 /// Longest command line offered, and most arguments.
 const MAX_LINE: usize = 2_000;
 const MAX_ARGS: usize = 64;
@@ -169,6 +189,19 @@ fn parse(line: &str) -> Result<Proposal, String> {
         return Err("commands that need root are not offered".into());
     }
     Ok(Proposal { program, args: words })
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::open_request;
+
+    #[test]
+    fn one_address_in_an_open_block() {
+        assert_eq!(open_request("Sure.\n```open\nhttps://a.test/x\n```\n").as_deref(), Some("https://a.test/x"));
+        assert_eq!(open_request("```open\n\n```"), None);
+        assert_eq!(open_request("```open\na\nb\n```"), None);
+        assert_eq!(open_request("```run\nls\n```"), None);
+    }
 }
 
 #[cfg(test)]

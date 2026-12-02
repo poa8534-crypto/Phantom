@@ -92,3 +92,8 @@ test('web search phrases, and sources are never spoken', () => {
   const said = speakable('Rust is at 1.100. Should I proceed?\nSRC: https://blog.rust-lang.org/x');
   assert.ok(!said.includes('SRC') && !said.includes('link') && said.startsWith('Rust is at 1.100. Should I proceed?'), said);
 });
+
+test('an address to show in the Browser is neither read out nor called code', () => {
+  const text = speakable('Opening it.\n```open\nhttps://example.com/a\n```\nHave a look.');
+  assert.ok(!text.includes('example.com') && !text.includes('more on screen'), text);
+});
