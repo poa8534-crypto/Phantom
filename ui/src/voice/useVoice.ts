@@ -8,7 +8,6 @@ import { ACKNOWLEDGEMENTS, moodOf, nextPace, paceIntent, PITCH, SPEED, type Mood
 import { api } from '../api';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
 import { savedVoice } from './voices';
-import { savedMic, saveMic } from './mics';
 import { voiceApi, type VoiceCommand, type VoiceEvent } from './client';
 import type { ChatMessage } from '../types';
 
@@ -79,8 +78,6 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   });
   const [lastMetrics, setLastMetrics] = useState<TurnMetrics | null>(null);
   const [mic, setMic] = useState('');
-  const [mics, setMics] = useState<{ name: string; label: string }[]>([]);
-  const [chosenMic, setChosenMic] = useState(savedMic);
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
   mutedRef.current = muted;
@@ -140,13 +137,8 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   // handled on its own thread, so without this a "stop" could overtake the sentences before it.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const send = useCallback((cmd: VoiceCommand) => {
-    // Every sentence carries the voice chosen in Settings, every request to listen the chosen microphone.
-    const out: VoiceCommand =
-      cmd.cmd === 'speak'
-        ? { ...cmd, voice: savedVoice() }
-        : cmd.cmd === 'start' || cmd.cmd === 'arm' || cmd.cmd === 'rearm'
-          ? { ...cmd, mic: savedMic() }
-          : cmd;
+    // Every sentence carries the voice chosen in Settings.
+    const out: VoiceCommand = cmd.cmd === 'speak' ? { ...cmd, voice: savedVoice() } : cmd;
     queue.current = queue.current.then(() => voiceApi.send(out)).catch((e) => notice.current(String(e)));
   }, []);
 
@@ -317,9 +309,6 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         case 'source':
           setMic(e.description);
           break;
-        case 'mics':
-          setMics(e.list);
-          break;
         case 'muted':
           mutedRef.current = e.on;
           setMuted(e.on);
@@ -426,7 +415,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
         // The engine can outlive this window: a mute left from before must not silently deafen it.
         // Then, if left on last time, listen for the wake phrase as soon as the app opens.
         // A refusal (the app is locked) must not stop the listening that follows.
-        return voiceApi.send({ cmd: 'unmute' }).catch(() => {}).then(() => voiceApi.send({ cmd: alwaysOnRef.current ? 'arm' : 'warm', ...(alwaysOnRef.current ? { mic: savedMic() } : {}) }));
+        return voiceApi.send({ cmd: 'unmute' }).catch(() => {}).then(() => voiceApi.send({ cmd: alwaysOnRef.current ? 'arm' : 'warm' }));
       })
       .catch(() => {
         /* not the desktop app, or voice is not installed: nothing to warm */
@@ -535,7 +524,6 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     heardSomething.current = false;
     // 'start' first: it launches the worker. A setting sent before it would have nothing to reach.
     send({ cmd: 'start' });
-    send({ cmd: 'mics' });
     send({ cmd: 'barge_in', on: bargeIn, force: bargeForced() });
     send({ cmd: 'echo_cancel', on: echoCancel });
     // Silence for the first seconds usually means the wrong microphone, not a quiet room.
@@ -658,43 +646,6 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     send({ cmd: on ? 'mute' : 'unmute' });
   }, [level, send]);
 
-  /** The list is asked for each time it is opened: a headset may have connected since. */
-  const listMics = useCallback(() => send({ cmd: 'mics' }), [send]);
-
-  const pickMic = useCallback(
-    (name: string) => {
-      saveMic(name);
-      setChosenMic(name);
-      setMic('');
-      if (!mutedRef.current) setLive(false);
-      // Choosing a microphone must not switch listening on.
-      if (state.current.voiceOn) send({ cmd: 'start' });
-      else if (alwaysOnRef.current) send({ cmd: 'arm' });
-    },
-    [send],
-  );
-
-  /** One choice for how you hear it: headphones, or speakers with the echo taken out. */
-  const setAudioMode = useCallback(
-    (mode: 'headphones' | 'speakers') => {
-      if (mode === 'headphones') {
-        setBargeIn(true);
-        setEchoCancel(false);
-        return;
-      }
-      setEchoCancel(true);
-      // Interrupting stays on, but only works once the echo is taken out: not forced.
-      setBargeInState(true);
-      try {
-        localStorage.removeItem('ctfdeck.bargeIn');
-      } catch {
-        /* storage unavailable */
-      }
-      send({ cmd: 'barge_in', on: true, force: false });
-    },
-    [send, setBargeIn, setEchoCancel],
-  );
-
   // Settings: the pace (the same one "talk faster" changes) and a sample in the chosen voice.
   const getPace = useCallback(() => pace.current, []);
   const setPace = useCallback((value: number) => {
@@ -724,11 +675,6 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     caption: muted && turn.phase !== 'speaking' && turn.phase !== 'thinking' ? 'Microphone muted' : turn.voiceOn && !live && !muted ? 'Getting ready… wait a moment' : CAPTIONS[turn.phase],
     muted,
     toggleMute,
-    mics,
-    chosenMic,
-    pickMic,
-    listMics,
-    setAudioMode,
     live,
     heard,
     said,

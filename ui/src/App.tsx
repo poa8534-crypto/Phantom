@@ -847,15 +847,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         tasks={tasks}
         transcript={demoVoice?.transcript ?? (voice.voiceOn ? voice.heard : undefined)}
         said={voice.voiceOn ? voice.said : undefined}
-        mic={voice.voiceOn ? voice.mic : undefined}
         mood={voice.mood}
         bargeIn={voice.bargeIn}
-        echoCancel={voice.echoCancel}
-        onAudioMode={voice.setAudioMode}
-        mics={voice.mics}
-        chosenMic={voice.chosenMic}
-        onPickMic={voice.pickMic}
-        onListMics={voice.listMics}
         muted={voice.muted}
         onToggleMute={voice.toggleMute}
         onToggleTheme={() => setLight((v) => !v)}
