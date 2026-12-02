@@ -114,36 +114,48 @@ See "ARTEX web UI" below; it is the largest real exposure found.
 
 ## ARTEX web UI
 
-Read from `third_party/artex-global/server/auth.go` and `server.go` (commit 06b36d7).
+Read from `third_party/artex-global` (commit 06b36d7) only; ARTEX was not started.
 
-- **Auth exists.** `/api/*` needs a JWT (header `Authorization: Bearer`, cookie `artex_token`, or `?token=`);
-  only `/api/auth/*` and `/api/health` are open. The single admin password is bcrypt-hashed; first setup
-  needs a setup token printed on the console; logins are rate limited (5 free failures per client address,
-  then 30 s doubling up to 10 min). CORS is an allowlist (default: `localhost:5173` and `127.0.0.1:5173`).
-- **CSRF (high).** The UI also stores the JWT in the cookie `artex_token` with `SameSite=Lax`. Cookies are
-  not separated by port, so every page served from `127.0.0.1:<any port>` is "same site" and the browser
-  sends that cookie with its POSTs. `requireAuth` accepts the cookie for any method, `cors()` lets
-  non-preflighted requests through, and `POST /api/tasks` decodes JSON without checking `Content-Type` and
-  **creates and launches** the task. So a page from any local web server (a CTF challenge container on
-  `0.0.0.0:8080`, another user's server, anything) can submit a `text/plain` form that starts an
-  autonomous agent with the attacker's goal while the owner is logged in to ARTEX (the cookie lives 7
-  days).
-- **No Host check (medium).** DNS rebinding reaches ARTEX as same-origin, but without the cookie
-  (different host name); it can call `/api/auth/status` and burn the login rate limiter, which every local
-  caller shares (all come from 127.0.0.1).
+- **Auth exists.** Everything under `/api/` goes through `cors(s.requireAuth(mux))` (`server/server.go:1048`).
+  `requireAuth` (`server/auth.go:457-475`) wants a JWT and exempts only `/api/auth/*` and `/api/health`
+  (`auth.go:460`). The token is read from `Authorization: Bearer`, the cookie `artex_token` or `?token=`
+  (`extractToken`, `auth.go:445-453`). One admin password, bcrypt (`authLogin`, `auth.go:658-700`, user name
+  `ARTEX`); first setup needs a setup token printed on its console (`auth.go:272-293`); failed logins are rate
+  limited per client address (`auth.go:311`, `:664`). CORS is an allowlist, default `localhost:5173` and
+  `127.0.0.1:5173`, overridable with `ARTEX_CORS_ORIGINS` (`server.go:4028-4046`). The web page itself
+  (`/`) is public; only the API is protected (`server.go:1045-1051`).
+- **CSRF (high).** The UI also stores the JWT in the cookie `artex_token`, `SameSite=Lax`, for 7 days
+  (`web/src/lib/auth.ts:2`, `:23`). Cookies are not separated by port, so every page served from
+  `127.0.0.1:<any port>` is "same site" and the browser sends the cookie with its POSTs. `extractToken`
+  accepts the cookie for every method, `corsWith` lets non-preflighted requests through
+  (`server.go:4055-4071`), and `createTask` decodes the body as JSON without checking `Content-Type`
+  (`server.go:1572-1576`) and launches the task (`server.go:1643`). So a page from any local web server (a
+  CTF challenge container on `0.0.0.0:8080`, another user's server, anything) can submit a `text/plain`
+  form that starts an autonomous agent with the attacker's goal while the owner is logged in to ARTEX.
+- **No Host check (medium).** Nothing compares the `Host` header. A DNS-rebinding page reaches ARTEX as
+  same-origin but without the cookie (different host name); it can read the public page, call
+  `/api/auth/status` and burn the login rate limiter, which every local caller shares because all come
+  from 127.0.0.1 (`clientKey`, `auth.go:399-405`).
 - **Self-update from its web page**: code nobody here reviewed.
 
-What Phantom changes in the launch (`scripts/artex.sh`): `ARTEX_CORS_ORIGINS` is set to ARTEX's own origin
-only (the default also trusts `:5173`). The guard probes `GET /api/tasks` without a token and alerts if it
-does not answer 401.
+What Phantom changes in the launch (`scripts/artex.sh`): `ARTEX_CORS_ORIGINS` is ARTEX's own origin only,
+and `ARTEX_ALLOWED_HOSTS` is set for the patch below (ignored by an unpatched ARTEX). The guard reads
+`/proc/net/tcp` for a listener on 8787 and, if there is one, sends `GET /api/tasks` without a token; any
+answer but 401 is an alert.
 
 What the launch **cannot** fix: the CSRF and the Host check are in ARTEX's code. Options for the owner:
 
-1. Apply `docs/security/artex-csrf-host.patch` to `third_party/artex-global` and rebuild ARTEX: the cookie
-   is accepted only for `GET`/`HEAD`, unsafe methods also require `Origin`/`Sec-Fetch-Site` to be
-   same-origin, and the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`.
+1. Apply `docs/security/artex-csrf-host.patch` (`cd third_party/artex-global && git apply
+   ../../docs/security/artex-csrf-host.patch`, then rebuild with its `build.sh`). The cookie then counts only
+   for `GET`/`HEAD`; with `ARTEX_ALLOWED_HOSTS` set, other `Host` values get 421 and state-changing requests
+   that a browser marks as cross-origin or cross-site (`Origin`, `Sec-Fetch-Site`) get 403. It includes Go
+   tests (`server/hostguard_test.go`). **Not compiled or run here: there is no Go toolchain on this
+   machine.** Run `go test ./server -run 'HostGuard|CookieOnly'` after applying.
 2. Do not log in to ARTEX in the browser you use for challenges; log out (clears the cookie) when done.
 3. Run ARTEX only in a VM, as its own documentation recommends.
+
+Local processes running as the owner are not stopped by any of this: they can read ARTEX's JWT signing key
+(`jwt.key`, `auth.go:25`, 0600 but the owner's) and mint tokens.
 
 ## Owner decisions
 

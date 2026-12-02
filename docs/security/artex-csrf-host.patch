@@ -1,0 +1,166 @@
+diff '--color=auto' -ruN a/server/auth.go b/server/auth.go
+--- a/server/auth.go	2026-12-02 11:15:58.429147134 +0530
++++ b/server/auth.go	2026-12-02 11:15:58.456588197 +0530
+@@ -446,8 +446,12 @@
+ 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+ 		return strings.TrimPrefix(h, "Bearer ")
+ 	}
+-	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
+-		return c.Value
++	// The cookie is sent by the browser with requests that other local pages make
++	// (all ports of 127.0.0.1 are one "site"), so it only counts for reads.
++	if r.Method == http.MethodGet || r.Method == http.MethodHead {
++		if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
++			return c.Value
++		}
+ 	}
+ 	return r.URL.Query().Get("token")
+ }
+diff '--color=auto' -ruN a/server/hostguard.go b/server/hostguard.go
+--- a/server/hostguard.go	1970-01-01 05:30:00.000000000 +0530
++++ b/server/hostguard.go	2026-12-02 11:15:58.461324792 +0530
+@@ -0,0 +1,65 @@
++package server
++
++import (
++	"net/http"
++	"net/url"
++	"os"
++	"strings"
++)
++
++// allowedHostsEnv lists the Host header values ARTEX answers to, comma-separated
++// (e.g. "127.0.0.1:8787,localhost:8787"). Empty keeps the old behaviour: any Host.
++// With it set, a page that reaches ARTEX through DNS rebinding (its own host name
++// pointing at 127.0.0.1) is refused, and so is any state-changing request that a
++// browser marks as coming from another origin or site.
++const allowedHostsEnv = "ARTEX_ALLOWED_HOSTS"
++
++func allowedHosts() map[string]bool {
++	out := map[string]bool{}
++	for _, h := range strings.Split(os.Getenv(allowedHostsEnv), ",") {
++		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
++			out[h] = true
++		}
++	}
++	return out
++}
++
++func hostGuard(next http.Handler) http.Handler {
++	return hostGuardWith(allowedHosts(), next)
++}
++
++func hostGuardWith(allowed map[string]bool, next http.Handler) http.Handler {
++	if len(allowed) == 0 {
++		return next
++	}
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if !allowed[strings.ToLower(r.Host)] {
++			http.Error(w, "host not allowed", http.StatusMisdirectedRequest)
++			return
++		}
++		if unsafeMethod(r.Method) && !sameOrigin(r) {
++			http.Error(w, "cross-site request refused", http.StatusForbidden)
++			return
++		}
++		next.ServeHTTP(w, r)
++	})
++}
++
++func unsafeMethod(m string) bool {
++	return m != http.MethodGet && m != http.MethodHead && m != http.MethodOptions
++}
++
++// sameOrigin is false when a browser says the request comes from another origin.
++// Programs that send neither header (curl, scripts) still need a token.
++func sameOrigin(r *http.Request) bool {
++	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
++		return false
++	}
++	if origin := r.Header.Get("Origin"); origin != "" {
++		u, err := url.Parse(origin)
++		if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
++			return false
++		}
++	}
++	return true
++}
+diff '--color=auto' -ruN a/server/hostguard_test.go b/server/hostguard_test.go
+--- a/server/hostguard_test.go	1970-01-01 05:30:00.000000000 +0530
++++ b/server/hostguard_test.go	2026-12-02 11:15:58.462034268 +0530
+@@ -0,0 +1,63 @@
++package server
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"testing"
++)
++
++func TestHostGuard(t *testing.T) {
++	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
++	h := hostGuardWith(map[string]bool{"127.0.0.1:8787": true}, ok)
++	cases := []struct {
++		method, host, origin, site string
++		want                       int
++	}{
++		{"GET", "127.0.0.1:8787", "", "", 200},
++		{"GET", "rebind.attacker.example:8787", "", "", 421},
++		{"POST", "127.0.0.1:8787", "http://127.0.0.1:8787", "same-origin", 200},
++		{"POST", "127.0.0.1:8787", "", "", 200},
++		{"POST", "127.0.0.1:8787", "http://127.0.0.1:8080", "same-site", 403},
++		{"POST", "127.0.0.1:8787", "", "same-site", 403},
++		{"POST", "127.0.0.1:8787", "null", "", 403},
++		{"DELETE", "127.0.0.1:8787", "http://localhost:3000", "", 403},
++	}
++	for _, c := range cases {
++		r := httptest.NewRequest(c.method, "http://"+c.host+"/api/tasks", nil)
++		r.Host = c.host
++		if c.origin != "" {
++			r.Header.Set("Origin", c.origin)
++		}
++		if c.site != "" {
++			r.Header.Set("Sec-Fetch-Site", c.site)
++		}
++		w := httptest.NewRecorder()
++		h.ServeHTTP(w, r)
++		if w.Code != c.want {
++			t.Errorf("%s host=%s origin=%q site=%q: got %d, want %d", c.method, c.host, c.origin, c.site, w.Code, c.want)
++		}
++	}
++}
++
++func TestCookieOnlyForReads(t *testing.T) {
++	for method, want := range map[string]string{"GET": "tok", "HEAD": "tok", "POST": "", "DELETE": ""} {
++		r := httptest.NewRequest(method, "/api/tasks", nil)
++		r.AddCookie(&http.Cookie{Name: "artex_token", Value: "tok"})
++		if got := extractToken(r); got != want {
++			t.Errorf("%s: got %q, want %q", method, got, want)
++		}
++	}
++}
++
++func TestHostGuardOffWithoutEnv(t *testing.T) {
++	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
++	h := hostGuardWith(map[string]bool{}, ok)
++	r := httptest.NewRequest("POST", "/api/tasks", nil)
++	r.Host = "anything.example"
++	r.Header.Set("Origin", "http://evil.example")
++	w := httptest.NewRecorder()
++	h.ServeHTTP(w, r)
++	if w.Code != 200 {
++		t.Fatalf("got %d", w.Code)
++	}
++}
+diff '--color=auto' -ruN a/server/server.go b/server/server.go
+--- a/server/server.go	2026-12-02 11:15:58.429287645 +0530
++++ b/server/server.go	2026-12-02 11:15:58.457715876 +0530
+@@ -1049,7 +1049,7 @@
+ 	root := http.NewServeMux()
+ 	root.Handle("/api/", api)
+ 	root.Handle("/", s.webuiHandler())
+-	return root
++	return hostGuard(root)
+ }
+ 
+ // --- handlers ---
