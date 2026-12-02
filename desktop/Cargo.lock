@@ -614,8 +614,10 @@ dependencies = [
  "base64 0.22.1",
  "deck-bridge",
  "deck-core",
+ "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "shell-words",
  "ureq",
 ]
