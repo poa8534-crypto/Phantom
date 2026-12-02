@@ -240,3 +240,92 @@ fn report_research() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// A tiny vulnerable-looking site on 127.0.0.1 that this test owns: an admin page, a listing, a comment, a cookie.
+fn lab() -> (u16, std::sync::Arc<AtomicBool>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        listener.set_nonblocking(true).unwrap();
+        while !flag.load(Ordering::SeqCst) {
+            let Ok((mut s, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+            let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let (code, body) = match path.as_str() {
+                "/" => (200, "<html><title>Lab</title><!-- TODO remove /backup before launch --><a href=\"/admin\">admin</a></html>"),
+                "/admin" => (200, "<h1>Admin panel</h1> no login required"),
+                "/backup/" => (200, "<h1>Index of /backup</h1><a href=db.sql.bak>db.sql.bak</a>"),
+                "/robots.txt" => (200, "User-agent: *\nDisallow: /backup/"),
+                _ => (404, "not found"),
+            };
+            let reply = format!("HTTP/1.1 {code} X\r\nServer: labhttpd/0.1\r\nSet-Cookie: sid=abc123\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = s.write_all(reply.as_bytes());
+        }
+    });
+    (port, stop)
+}
+
+/// The whole flow on a site this test owns, with the real tools and real Claude:
+/// `cargo test --release -p deck-service e2e_lab -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn e2e_lab() {
+    let (port, stop) = lab();
+    let root = std::env::temp_dir().join(format!("deck-e2e-{}", std::process::id()));
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let paths = Paths { data: root.join("d"), home, project: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..") };
+    let service = Service::open_unlocked(paths).unwrap();
+    let events = std::sync::Mutex::new(Vec::<String>::new());
+    let emit = |name: &str, _: Value| events.lock().unwrap().push(name.to_string());
+    // The roles default to local models; this test uses Claude so it does not queue behind a busy local server.
+    for role in ["analyst", "planner", "operator", "writer"] {
+        lock(&service.deck).store.set_setting(&format!("route.{role}"), "claude").unwrap();
+    }
+    let step = |what: &str, command: &str, args: Value| {
+        let r = service.call(command, &args, true, &emit);
+        println!("{what}: {}", r.as_ref().map(|_| "ok".to_string()).unwrap_or_else(|e| format!("ERROR {e}")));
+        r
+    };
+    let target = format!("http://127.0.0.1:{port}");
+    let made = step("create challenge", "create_challenge", json!({"name": "lab", "category": "web", "target": target, "statement": "A small site. Find what is exposed."})).unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    let view = step("answer the permission card (practice lab)", "verify_target", json!({"id": id, "answer": "lab"})).unwrap();
+    assert_eq!(view["verification"]["state"], "verified", "{view}");
+    let options = step("scan options", "scan_options", json!({"id": id})).unwrap();
+    println!("quick steps: {}", options["quick"]);
+    assert!(!options["quick"].as_array().unwrap().is_empty());
+    let planned = step("choose quick", "scan_plan", json!({"id": id, "depth": "quick"})).unwrap();
+    let waiting = planned["experiments"].as_array().unwrap().len();
+    assert!(waiting >= 2, "{planned}");
+    let ran = step("approve all", "approve_batch", json!({"id": id})).unwrap();
+    let done = ran["experiments"].as_array().unwrap().iter().filter(|e| e["status"] == "approved").count();
+    println!("steps run: {done} of {waiting}");
+    assert_eq!(done, waiting);
+    for e in ran["experiments"].as_array().unwrap() {
+        println!("  {} -> {}", e["command"], deck_core::memory::shorten(e["result"].as_str().unwrap_or(""), 90));
+    }
+    let analysed = step("analyst records findings (Claude)", "investigate", json!({"id": id, "role": "analyst", "model": "claude"})).unwrap();
+    let findings = analysed["challenge"]["findings"].as_array().unwrap();
+    println!("findings: {}", findings.len());
+    for f in findings {
+        println!("  [{}] {} ({})", f["severity"], f["text"], f["source"]);
+    }
+    let report = step("model-designed report (Claude)", "report_ai", json!({"id": id, "model": "claude"})).unwrap();
+    println!("report: {} fallback={} score={}", report["name"], report["fallback"], report["score"]);
+    stop.store(true, Ordering::SeqCst);
+    if let Some(out) = std::env::var_os("CTFDECK_DEMO_OUT") {
+        let deck = lock(&service.deck);
+        let c = bridge::challenge(&deck, &id).unwrap();
+        std::fs::copy(bridge::report::path_of(&deck, c.id, report["name"].as_str().unwrap()).unwrap(), out).unwrap();
+    }
+    assert!(report["name"].as_str().unwrap().ends_with(".pdf"));
+    assert!(!findings.is_empty(), "the analyst recorded nothing from the scan output");
+}
