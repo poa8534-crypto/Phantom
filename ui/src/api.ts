@@ -79,8 +79,8 @@ export const api = {
   update: (id: string, patch: Record<string, string>) => call<Challenge>('update_challenge', { id, patch }),
   ask: (id: string, model: AgentModelId, prompt: string, image?: string, web = false, spoken = false) =>
     call<Challenge>('ask', { id, model, prompt, image: image ?? null, web, spoken }),
-  decide: (id: string, approval: string, approve: boolean, confirm = '') =>
-    call<Challenge>('decide', { id, approval, approve, confirm }),
+  decide: (id: string, approval: string, approve: boolean, confirm = '', isolated?: boolean) =>
+    call<Challenge>('decide', { id, approval, approve, confirm, isolated: isolated ?? null }),
   /** Your click on the target card. */
   verifyTarget: (id: string, answer: TargetAnswer) => call<Challenge>('verify_target', { id, ...answer }),
   stop: () => call<void>('stop'),

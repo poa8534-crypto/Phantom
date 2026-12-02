@@ -288,6 +288,7 @@ export function InvestigationTab({ challenge, busy, onWork, onToast }: Props) {
 function Step({ step, busy, onDecide }: { step: Experiment; busy: boolean; onDecide: (approve: boolean, isolated: boolean, confirm?: string) => void }) {
   const [isolated, setIsolated] = useState(step.script !== '' || step.command.startsWith('./') || step.command.startsWith("'./"));
   const [typed, setTyped] = useState('');
+  const asks = isolated ? step.confirmIsolated : step.confirm;
   return (
     <div className="rounded-xl border border-red-500/40 p-2.5 space-y-1.5">
       {step.purpose && <div>{step.purpose}{step.hypothesis ? ` (tests H${step.hypothesis})` : ''}</div>}
@@ -295,14 +296,14 @@ function Step({ step, busy, onDecide }: { step: Experiment; busy: boolean; onDec
       {step.script && <pre className={`${code} max-h-56 overflow-auto`}>{step.script}</pre>}
       {step.expect && <div className={faint}>Expect: {step.expect}</div>}
       {step.warning && <div className="text-[11px] text-amber-600 dark:text-amber-300">{step.warning}</div>}
-      {step.confirm && <div className="text-[11px] text-red-600 dark:text-red-300">{step.confirm} Type confirmed to run it.</div>}
+      {asks && <div className="text-[11px] text-red-600 dark:text-red-300">{asks} Type confirmed to run it.</div>}
       <div className="flex items-center gap-2">
-        {step.confirm && (
+        {asks && (
           <input
             className={`${field} w-32 font-mono`}
             placeholder="type confirmed"
             aria-label="Type confirmed"
-            title={step.confirm}
+            title={asks}
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
           />
@@ -310,7 +311,7 @@ function Step({ step, busy, onDecide }: { step: Experiment; busy: boolean; onDec
         <button
           type="button"
           className={primary}
-          disabled={busy || (!!step.confirm && typed.trim().toLowerCase() !== 'confirmed')}
+          disabled={busy || (!!asks && typed.trim().toLowerCase() !== 'confirmed')}
           onClick={() => {
             onDecide(true, isolated, typed);
             setTyped('');

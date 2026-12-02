@@ -33,6 +33,8 @@ export interface ApprovalRequest {
   readOnly?: boolean;
   /** Why the word "confirmed" must be typed before this runs, or null. */
   confirm?: string | null;
+  /** The same when run isolated: null means isolation is enough. */
+  confirmIsolated?: string | null;
 }
 
 export interface ChatMessage {
@@ -156,6 +158,7 @@ export interface Experiment {
   hypothesis: number | null;
   readOnly: boolean;
   confirm?: string | null;
+  confirmIsolated?: string | null;
 }
 
 /** Whether you have confirmed that the target may be tested. */

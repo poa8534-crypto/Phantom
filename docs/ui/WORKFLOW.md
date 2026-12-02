@@ -48,6 +48,7 @@ Not built yet: the app passes no --model, so it uses the CLI's default.
 ## Verified environment -> full access (BUILT 2 Dec)
 Changed 2 Dec at your request: on a confirmed CTF target the agent may also propose password guessing and
 destructive commands (typed "confirmed" still needed). It never proposes denial of service.
+Also at your request: code and shells Phantom cannot check need no "confirmed" when run isolated.
 
 Once the card in step 2 is answered "yes, verified" (practice lab, or named permission with a date), and only
 then, she may use any Kali tool, not just the fixed lists in step 3 below. "Full access" still means:

@@ -8,6 +8,7 @@ const GUESSING: &str = "This guesses passwords against a live login.";
 const FLOODING: &str = "This can deny service: it floods or exhausts the target.";
 const DESTROYS: &str = "This can delete or change data, or disrupt a system.";
 const UNREADABLE: &str = "This runs code or a shell that Phantom cannot check.";
+const SCRIPT: &str = "This script reaches a network, starts programs or removes files.";
 
 fn base(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
@@ -98,7 +99,7 @@ fn marked(code: &str) -> bool {
 pub fn reason(program: &str, args: &[String], script: &str) -> Option<&'static str> {
     // A script Phantom wrote is shown in full, so it is judged by what it says.
     if !script.is_empty() {
-        return marked(script).then_some("This script reaches a network, starts programs or removes files.");
+        return marked(script).then_some(SCRIPT);
     }
     let name = base(program);
     if let Some(why) = by_name(name).or_else(|| by_options(name, args)) {
@@ -130,6 +131,12 @@ pub fn reason(program: &str, args: &[String], script: &str) -> Option<&'static s
         };
     }
     None
+}
+
+/// Like `reason`, for how it will run. Isolated (no network, only the challenge folder), code and shells
+/// that merely cannot be checked need no word. A known guessing, flooding or destructive command still does.
+pub fn needed(program: &str, args: &[String], script: &str, isolated: bool) -> Option<&'static str> {
+    reason(program, args, script).filter(|&why| !(isolated && (why == UNREADABLE || why == SCRIPT)))
 }
 
 /// The typed word. Nothing else counts.
@@ -168,6 +175,23 @@ mod tests {
             "timeout 30 nmap h", "python3 --version", "python3 -c 'print(1)'", "ping -c 1 h", "nikto -h http://h"] {
             assert_eq!(why(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn isolated_code_needs_no_word_but_a_destructive_command_still_does() {
+        let needs = |line: &str| {
+            let mut words = shell_words::split(line).unwrap();
+            let program = words.remove(0);
+            needed(&program, &words, "", true).is_some()
+        };
+        for line in ["python3 solve.py", "bash x.sh", "awk -f a b", "timeout 5 python3 solve.py"] {
+            assert!(!needs(line), "{line}");
+        }
+        for line in ["rm -rf x", "timeout 5 rm x", "hydra h ssh", "find . -delete", "mv a b"] {
+            assert!(needs(line), "{line}");
+        }
+        assert_eq!(needed("python3", &["s.py".into()], "import requests", true), None);
+        assert!(needed("python3", &["s.py".into()], "import requests", false).is_some());
     }
 
     #[test]

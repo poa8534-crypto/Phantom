@@ -66,6 +66,7 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
                     // So the screen can show a calmer look for a command that only reads.
                     "readOnly": p.warning.is_empty() && investigate::read_only(&p.program, &p.args),
                     "confirm": danger::reason(&p.program, &p.args, &p.script),
+                    "confirmIsolated": danger::needed(&p.program, &p.args, &p.script, true),
                 })
             });
             json!({
@@ -200,6 +201,7 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
                    "hypothesis": p.hypothesis_id, "run": p.run_id,
                    "readOnly": p.script.is_empty() && investigate::read_only(&p.program, &p.args),
                    "confirm": danger::reason(&p.program, &p.args, &p.script),
+                   "confirmIsolated": danger::needed(&p.program, &p.args, &p.script, true),
                    "createdAt": p.created_at.to_string()})
         })
         .collect();

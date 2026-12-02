@@ -171,12 +171,12 @@ impl Service {
             let deck = lock(&self.deck);
             let c = deck_bridge::challenge(&deck, id)?;
             let p = deck.store.proposals(c.id)?.into_iter().find(|p| p.id == number).ok_or("no such command")?;
-            if let Some(why) = danger::reason(&p.program, &p.args, &p.script)
+            let isolated = args["isolated"].as_bool().unwrap_or(p.program.starts_with("./") || !p.script.is_empty());
+            if let Some(why) = danger::needed(&p.program, &p.args, &p.script, isolated)
                 && !danger::confirmed(args["confirm"].as_str().unwrap_or(""))
             {
                 return Err(format!("{why} Type the word confirmed to run it.").into());
             }
-            let isolated = args["isolated"].as_bool().unwrap_or(p.program.starts_with("./") || !p.script.is_empty());
             if !isolated {
                 let folder = deck.work_folder(c.id)?;
                 let words = deck_bridge::command_words(&p.program, &p.args, &p.script);
@@ -259,7 +259,7 @@ impl Service {
                         .into_iter()
                         .filter(|p| p.status == "pending" && p.message_id == 0)
                         // These wait for you to type the word; nothing runs them unattended.
-                        .filter(|p| danger::reason(&p.program, &p.args, &p.script).is_none())
+                        .filter(|p| danger::needed(&p.program, &p.args, &p.script, true).is_none())
                         .map(|p| p.id)
                         .collect();
                 (waiting, !deck.store.flags(c.id)?.is_empty())
@@ -272,7 +272,7 @@ impl Service {
                     .store
                     .proposals(id.parse()?)?
                     .iter()
-                    .any(|p| p.status == "pending" && p.message_id == 0 && danger::reason(&p.program, &p.args, &p.script).is_some());
+                    .any(|p| p.status == "pending" && p.message_id == 0 && danger::needed(&p.program, &p.args, &p.script, true).is_some());
                 if held {
                     break "a step waits for you to type confirmed";
                 }

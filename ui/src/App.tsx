@@ -362,14 +362,15 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const handleResolveApproval = async (
     approvalId: string,
     decision: 'approved' | 'rejected',
-    confirm?: string
+    confirm?: string,
+    isolated?: boolean
   ) => {
     if (!activeChallenge) return;
     setResolvingApprovalId(approvalId);
     const id = activeChallenge.id;
     try {
       if (decision === 'approved') {
-        await runTool(() => api.decide(id, approvalId, true, confirm), 'Command finished', true);
+        await runTool(() => api.decide(id, approvalId, true, confirm, isolated), 'Command finished', true);
       } else {
         await apply(api.decide(id, approvalId, false), 'Command rejected');
       }

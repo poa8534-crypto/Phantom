@@ -105,7 +105,7 @@ interface ChatCommandPaneProps {
   /** The investigation panel is already in view, so no button to open it. */
   investigationShown: boolean;
   onStop: () => void;
-  onResolveApproval: (approvalId: string, decision: 'approved' | 'rejected', confirm?: string) => void;
+  onResolveApproval: (approvalId: string, decision: 'approved' | 'rejected', confirm?: string, isolated?: boolean) => void;
   onVerifyTarget: (answer: TargetAnswer) => void;
   onPickFile: () => void;
   onOpenInBench: (program: string, args: string) => void;
@@ -540,7 +540,7 @@ export function ChatCommandPane({
                         approval={msg.approval}
                         isResolving={resolvingApprovalId === msg.approval.id}
                         live={live}
-                        onResolve={(decision, confirm) => onResolveApproval(msg.approval!.id, decision, confirm)}
+                        onResolve={(decision, confirm, isolated) => onResolveApproval(msg.approval!.id, decision, confirm, isolated)}
                         onOpenInBench={onOpenInBench}
                         onOpenRuns={() => onOpenStudioTab('terminal')}
                       />

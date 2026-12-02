@@ -7,7 +7,7 @@ interface ToolCardProps {
   isResolving: boolean;
   /** Output of the tool while it runs. */
   live: string;
-  onResolve: (decision: 'approved' | 'rejected', confirm?: string) => void;
+  onResolve: (decision: 'approved' | 'rejected', confirm?: string, isolated?: boolean) => void;
   onOpenInBench: (program: string, args: string) => void;
   onOpenRuns: () => void;
 }
@@ -24,7 +24,12 @@ export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench
   // change, delete or send something.
   const calm = pending && approval.readOnly === true && !approval.confirm;
   const [typed, setTyped] = useState('');
-  const held = !!approval.confirm && typed.trim().toLowerCase() !== 'confirmed';
+  // Code that only needs the word because it cannot be checked may run isolated instead. A command that
+  // names a web address would be pointless without a network, so it starts unticked.
+  const canIsolate = !!approval.confirm && !approval.confirmIsolated;
+  const [isolated, setIsolated] = useState(!approval.commandPreview.includes('://'));
+  const asks = canIsolate && isolated ? null : approval.confirm;
+  const held = !!asks && typed.trim().toLowerCase() !== 'confirmed';
   const [open, setOpen] = useState(pending);
 
   const dot = isResolving
@@ -91,9 +96,16 @@ export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench
             </div>
           )}
 
-          {pending && approval.confirm && (
+          {pending && canIsolate && (
+            <label className="flex items-center gap-1.5 text-[11.5px] text-slate-700 dark:text-slate-300">
+              <input type="checkbox" checked={isolated} onChange={(e) => setIsolated(e.target.checked)} />
+              Run isolated (no network, challenge folder only)
+            </label>
+          )}
+
+          {pending && asks && (
             <label className="block text-[11.5px] text-red-700 dark:text-red-300">
-              {approval.confirm} Type <span className="font-mono font-semibold">confirmed</span> to run it.
+              {asks} Type <span className="font-mono font-semibold">confirmed</span> to run it.
               <input
                 type="text"
                 value={typed}
@@ -113,7 +125,7 @@ export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench
                   type="button"
                   disabled={isResolving || held}
                   onClick={() => {
-                    onResolve('approved', typed);
+                    onResolve('approved', typed, canIsolate ? isolated : undefined);
                     // Typed once, used once.
                     setTyped('');
                   }}
