@@ -144,13 +144,13 @@ export function ToolCard({ approval, isResolving, live, onResolve, onOpenInBench
                 </button>
               </>
             )}
-            {approved && !isResolving && (
+            {approved && !isResolving && approval.toolName !== 'desktop' && (
               <button type="button" onClick={onOpenRuns} className="text-xs text-emerald-700 dark:text-emerald-300 hover:underline">
                 See the full output
               </button>
             )}
             {/* The bench checks nothing, so a command still waiting for you is not offered there. */}
-            {!pending && (
+            {!pending && approval.toolName !== 'desktop' && (
               <button
                 type="button"
                 onClick={() => onOpenInBench(String(approval.args.program), String(approval.args.line))}

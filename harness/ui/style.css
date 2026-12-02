@@ -28,3 +28,4 @@ pre.live { color: var(--dim); max-height: 220px; overflow-y: auto; flex: none; }
 .bar { padding: 8px 10px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
 .bar pre { max-height: 180px; overflow: auto; margin: 6px 0 0; font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #mac-app { min-width: 180px; }
+.bar img { max-width: 100%; max-height: 220px; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; }

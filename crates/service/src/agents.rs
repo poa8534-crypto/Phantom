@@ -172,6 +172,19 @@ impl Service {
         let number: i64 = text(args, "approval")?.parse()?;
         let approve = args["approve"].as_bool().ok_or("missing `approve`")?;
         self.stop.store(false, Ordering::SeqCst);
+        let desktop = {
+            let deck = lock(&self.deck);
+            let c = deck_bridge::challenge(&deck, id)?;
+            deck.store.proposals(c.id)?.into_iter().find(|p| p.id == number && p.program == crate::desktop::PROGRAM)
+        };
+        if let Some(p) = desktop {
+            self.mark(id, number, if approve { "approved" } else { "rejected" })?;
+            match (approve, &p.args[..]) {
+                (true, [app, line]) => self.desktop_carry_out(id, number, app, line)?,
+                _ => lock(&self.deck).store.set_proposal_result(number, "Not run.")?,
+            }
+            return self.view(id);
+        }
         // Checked before the card is marked, so a refusal leaves it waiting for you.
         if approve {
             let deck = lock(&self.deck);
@@ -219,6 +232,7 @@ impl Service {
                 .proposals(c.id)?
                 .into_iter()
                 .filter(|p| p.status == "pending" && p.script.is_empty() && investigate::read_only(&p.program, &p.args))
+                .filter(|p| p.program != crate::desktop::PROGRAM)
                 .filter(|p| danger::reason(&p.program, &p.args, &p.script).is_none())
                 .map(|p| p.id)
                 .collect()
@@ -245,7 +259,7 @@ impl Service {
             deck.store
                 .proposals(c.id)?
                 .into_iter()
-                .filter(|p| p.status == "pending" && p.script.is_empty())
+                .filter(|p| p.status == "pending" && p.script.is_empty() && p.program != crate::desktop::PROGRAM)
                 .filter(|p| danger::reason(&p.program, &p.args, &p.script).is_none())
                 .map(|p| p.id)
                 .collect()
@@ -290,7 +304,7 @@ impl Service {
                     deck.store
                         .proposals(c.id)?
                         .into_iter()
-                        .filter(|p| p.status == "pending" && p.message_id == 0)
+                        .filter(|p| p.status == "pending" && p.message_id == 0 && p.program != crate::desktop::PROGRAM)
                         // These wait for you to type the word; nothing runs them unattended.
                         .filter(|p| danger::needed(&p.program, &p.args, &p.script, true).is_none())
                         .map(|p| p.id)

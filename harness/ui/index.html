@@ -33,10 +33,12 @@
       <div class="row">
         <select id="mac-app" aria-label="App to look at"></select>
         <button type="button" id="mac-look">Look</button>
+        <button type="button" id="mac-shot">Picture of app</button>
+        <button type="button" id="mac-screen" title="Every window that is visible is in it">Picture of screen</button>
         <button type="button" id="mac-drop" hidden>Do not send it</button>
         <span id="mac-note" class="who"></span>
       </div>
-      <details id="mac-seen" hidden><summary>What will be sent</summary><pre></pre></details>
+      <details id="mac-seen" hidden><summary>What will be sent</summary><img alt="Picture that will be sent" hidden /><pre></pre></details>
     </div>
     <section id="log" aria-live="polite"></section>
     <p class="error" id="error"></p>

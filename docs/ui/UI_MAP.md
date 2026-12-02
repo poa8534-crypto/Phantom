@@ -151,4 +151,4 @@ Opened from "Settings" at the bottom of the left sidebar; the dark mode and gree
 | S2 | Voice | Voice, pace, sample, wake phrase, interrupt, echo cancel | Shown; sound not heard ? |
 | S3 | Archived chats | Restore, or delete (two clicks) | OK |
 | S4 | Data and models | Offline mode, back up, unload local model | OK: back up. Others not clicked |
-
+| E-Control | "Control" in the right bar | Look at an app or take a picture, ask, approve one action | OK on a hidden display: look, app picture, ask, approve click, refusal. Whole-screen picture and Drop not clicked |

@@ -8,6 +8,7 @@ argon2 = "0.5"
 base64 = "0.22"
 deck-bridge = { path = "../bridge" }
 deck-core = { path = "../core" }
+desktopctl = { path = "../desktopctl" }
 password-hash = { version = "0.5", features = ["getrandom"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

@@ -309,3 +309,6 @@ Add at the bottom: time, who, what. Mark requests with **REQUEST** and answer th
   `.github/workflows/mac-harness.yml` (never run).
 - (2 Dec, night) `harness/src/mac.rs`: the thin client can look at and use the Mac with `agent-desktop`. Models get no
   tools: a ```desktop line in a reply is parsed against a fixed list and needs a click on the Mac.
+- (2 Dec, night) "Control": `crates/desktopctl` (shared with `harness/`, replaces `harness/src/mac.rs`),
+  `crates/service/src/desktop.rs`, `ui/.../ControlModal.tsx`, `docs/DESKTOP_CONTROL.md`. Desktop suggestions are
+  stored as proposals with program `@desktop`; keep them out of every automatic approval path.

@@ -65,6 +65,13 @@ export interface WindowInfo {
   application: string;
 }
 
+/** What of this desktop waits to go with the next question. */
+export interface Attached {
+  app: string;
+  text: string;
+  picture: string | null;
+}
+
 export interface Doctor {
   models: { name: string; ready: boolean; loaded: boolean }[];
   kits: { category: string; ready: number; total: number; missing: string[] }[];
@@ -101,8 +108,14 @@ export const api = {
   archived: () => call<{ id: string; name: string; category: string }[]>('archived_challenges'),
   remove: (id: string) => call<WorkspaceState>('delete_challenge', { id }),
   update: (id: string, patch: Record<string, string>) => call<Challenge>('update_challenge', { id, patch }),
-  ask: (id: string, model: AgentModelId, prompt: string, image?: string, web = false, spoken = false) =>
-    call<Challenge>('ask', { id, model, prompt, image: image ?? null, web, spoken }),
+  ask: (id: string, model: AgentModelId, prompt: string, image?: string, web = false, spoken = false, desktop = false) =>
+    call<Challenge>('ask', { id, model, prompt, image: image ?? null, web, spoken, desktop }),
+  desktopApps: () => call<string[]>('desktop_apps'),
+  desktopLook: (app: string) => call<Attached>('desktop_look', { app }),
+  /** An empty app: the whole screen. */
+  desktopShot: (app: string) => call<Attached>('desktop_shot', { app }),
+  desktopDrop: () => call<null>('desktop_drop'),
+  desktopState: () => call<Attached | null>('desktop_state'),
   decide: (id: string, approval: string, approve: boolean, confirm = '', isolated?: boolean) =>
     call<Challenge>('decide', { id, approval, approve, confirm, isolated: isolated ?? null }),
   /** Your click on the target card. */

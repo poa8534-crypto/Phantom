@@ -20,17 +20,20 @@ file only your user can read, not in the Keychain.
 Uses [agent-desktop](https://github.com/vercel-labs/agent-desktop) (reads and operates apps through macOS
 Accessibility). Install it on the Mac with `brew install agent-desktop`; it is not bundled.
 
-1. "This Mac", choose an app, "Look". "What will be sent" shows exactly what goes.
+1. "This Mac", choose an app, then "Look" (its elements) or "Picture of app" / "Picture of screen". "What will
+   be sent" shows exactly what goes.
 2. Ask your question. The app's elements go with it, to the model you chose (**Claude means they leave your
    computers**), and stay in that chat on the PC.
 3. If the reply suggests an action, a card names the element. Nothing happens until "Do it on this Mac".
 4. After it, the app is looked at again, and that goes with your next message.
 
-`src/mac.rs` decides what may run: looking, click, type, set value, select, check, scroll, focus, key presses,
-and launching an app by name. Never `--headed`, `--force`, batches, sandboxes, the clipboard, screenshots or
-program arguments. Typing into a terminal app does run commands there, so read the card.
+`../crates/desktopctl` decides what may run: looking, pictures, click, right click, type, set value,
+select, check, expand, scroll, focus, key presses sent to a named app, and launching an app by name. Never
+`--force`, batches, sandboxes, the clipboard, file paths or program arguments. Terminals, Phantom and Claude are
+never looked at or used. A picture of the whole screen shows every visible window, those included.
 
-macOS has to allow it: System Settings, Privacy & Security, Accessibility, add Phantom Harness. This is what
+macOS has to allow it: System Settings, Privacy & Security, Accessibility, add Phantom Harness; for pictures,
+also Screen Recording. This is what
 agent-desktop's source suggests (the app that starts it needs the grant); it is not tried. Because the app is
 not signed with a developer certificate, expect to grant it again after installing a newer build.
 

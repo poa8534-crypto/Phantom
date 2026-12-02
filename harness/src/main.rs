@@ -1,12 +1,11 @@
 //! Phantom Harness: type here, the paired computer does everything else.
 //!
 //! No model or database is on this machine. The one thing it does here is look at and use this
-//! Mac when you say so (`mac.rs`). It speaks the protocol of
+//! Mac when you say so, within the rules of `crates/desktopctl`. It speaks the protocol of
 //! `crates/service/src/remote.rs`: a `POST /rpc` over Tailscale carrying the
 //! pairing code, answered by one JSON object per line.
 
-mod mac;
-
+use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -125,28 +124,44 @@ fn scratch(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command(async)]
 fn mac_apps(app: AppHandle) -> Result<Vec<String>, String> {
-    mac::apps(&scratch(&app)?)
+    desktopctl::apps(&scratch(&app)?)
 }
 
 #[tauri::command(async)]
 fn mac_look(app: AppHandle, name: String) -> Result<Value, String> {
-    mac::look(&name, &scratch(&app)?)
+    desktopctl::look(&name, &scratch(&app)?)
 }
 
 /// Whether a suggested line is allowed, without running it.
 #[tauri::command]
-fn mac_check(line: String) -> Result<Vec<String>, String> {
-    mac::parse(&line)
+fn mac_check(line: String, target: String, refs: Vec<String>) -> Result<Vec<String>, String> {
+    checked(&line, &target, &refs)
 }
 
+/// Allowed, and reaching only what was attached.
+fn checked(line: &str, target: &str, refs: &[String]) -> Result<Vec<String>, String> {
+    let args = desktopctl::parse(line)?;
+    let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+    desktopctl::fits(&args, target, &refs)?;
+    Ok(args)
+}
+
+/// A JPEG of one app's window, or of the whole screen when the name is empty.
 #[tauri::command(async)]
-fn mac_act(app: AppHandle, line: String) -> Result<String, String> {
-    mac::act(&line, &scratch(&app)?)
+fn mac_shot(app: AppHandle, name: String) -> Result<String, String> {
+    Ok(base64::engine::general_purpose::STANDARD.encode(desktopctl::shot(&name, &scratch(&app)?)?))
+}
+
+/// `target` is the app the refs in the line came from.
+#[tauri::command(async)]
+fn mac_act(app: AppHandle, line: String, target: String, refs: Vec<String>) -> Result<String, String> {
+    checked(&line, &target, &refs)?;
+    desktopctl::act(&line, &target, &scratch(&app)?)
 }
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![paired, pair, forget, call, mac_apps, mac_look, mac_check, mac_act])
+        .invoke_handler(tauri::generate_handler![paired, pair, forget, call, mac_apps, mac_look, mac_check, mac_shot, mac_act])
         .run(tauri::generate_context!())
         .expect("could not start the window");
 }

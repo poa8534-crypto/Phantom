@@ -50,6 +50,15 @@ pub fn view(deck: &Deck, c: &Challenge) -> Result<Value> {
         .into_iter()
         .map(|m| {
             let approval = proposals.iter().find(|p| p.message_id == m.id).map(|p| {
+                // A desktop action (`crates/service/src/desktop.rs`): the app, then the line.
+                if let ("@desktop", [app, line]) = (p.program.as_str(), &p.args[..]) {
+                    return json!({
+                        "id": p.id.to_string(), "toolName": "desktop", "commandPreview": line, "target": app,
+                        "riskReason": p.warning, "status": p.status, "args": {"program": "desktop", "line": line},
+                        "resultSummary": p.result, "createdAt": p.created_at.to_string(), "readOnly": false,
+                        "confirm": null, "confirmIsolated": null,
+                    });
+                }
                 let proposal = assistant::Proposal { program: p.program.clone(), args: p.args.clone() };
                 json!({
                     "id": p.id.to_string(),

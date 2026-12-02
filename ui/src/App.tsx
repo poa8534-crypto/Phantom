@@ -9,6 +9,7 @@ import { SecurityGuard } from './components/SecurityGuard';
 import { firstToday, launchGreeting, partOfDay } from './greeting';
 import { Sidebar } from './components/Sidebar';
 import { SettingsModal } from './components/modals/SettingsModal';
+import { ControlModal } from './components/modals/ControlModal';
 import { Subtitles } from './components/Subtitles';
 import { Outputs, REPORTS_CHANGED } from './components/Outputs';
 import { AgentsMap, nodesOf } from './components/AgentsMap';
@@ -104,6 +105,8 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   }>({ open: false, editMode: false });
   const [showBackendModal, setShowBackendModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showControl, setShowControl] = useState(false);
+  const closeControl = useCallback(() => setShowControl(false), []);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [failure, setFailure] = useState('');
   const [pendingPrompt, setPendingPrompt] = useState('');
@@ -279,7 +282,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   };
 
   /** Returns false if it failed, so the question can be put back. */
-  const handleSendCommand = async (prompt: string, imageBase64?: string, web = false, onStart?: (challengeId: string) => boolean) => {
+  const handleSendCommand = async (prompt: string, imageBase64?: string, web = false, onStart?: (challengeId: string) => boolean, desktop = false) => {
     if (isBusy || running) return false;
     let targetId = home ? null : (activeChallenge?.id ?? null);
     if (home) {
@@ -295,7 +298,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     setPendingPrompt(prompt);
     try {
       // `onStart` is only given by voice: its answer is written to be said aloud.
-      return await apply(api.ask(targetId, modelId, web ? webQuestion(prompt) : prompt, imageBase64, web, !!onStart));
+      return await apply(api.ask(targetId, modelId, web ? webQuestion(prompt) : prompt, imageBase64, web, !!onStart, desktop));
     } finally {
       // Whatever happens, the pane must not stay stuck on "Working".
       setPendingPrompt('');
@@ -808,6 +811,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
           onSelectModel={setModelId}
           onConnectionChange={onConnectionChange}
           onCapture={() => setShowCaptureModal(true)}
+          onControl={() => setShowControl(true)}
           onBench={() => api.openBench().catch((e) => showToast(String(e)))}
           onBackend={() => setShowBackendModal(true)}
           footer={<AgentsMap nodes={nodesOf(tasks, home ? [] : activeChallenge.experiments)} />}
@@ -886,6 +890,13 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
         onWorkspace={(state) =>
           setWorkspace((prev) => ({ ...state, activeChallengeId: prev && state.challenges.some((c) => c.id === prev.activeChallengeId) ? prev.activeChallengeId : state.activeChallengeId }))
         }
+      />
+
+      <ControlModal
+        open={showControl}
+        onClose={closeControl}
+        local={modelId !== 'claude'}
+        onAsk={(question) => handleSendCommand(question, undefined, false, undefined, true)}
       />
 
       <BackendStatusModal open={showBackendModal} onClose={() => setShowBackendModal(false)} />

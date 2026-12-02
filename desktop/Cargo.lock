@@ -644,6 +644,7 @@ dependencies = [
  "base64 0.22.1",
  "deck-bridge",
  "deck-core",
+ "desktopctl",
  "libc",
  "password-hash",
  "serde",
@@ -681,6 +682,13 @@ dependencies = [
  "quote",
  "rustc_version",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "desktopctl"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

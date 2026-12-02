@@ -2,6 +2,7 @@
 //! calls the same actions on another machine through `remote`.
 
 mod agents;
+mod desktop;
 pub mod auth;
 pub mod guard;
 pub mod remote;
@@ -42,6 +43,8 @@ pub struct Service {
     pub remote_terminal: AtomicBool,
     /// The app lock; see `auth`.
     auth: Arc<auth::Auth>,
+    /// What of this desktop waits to go with the next question.
+    attached: Mutex<Option<desktop::Attached>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -90,6 +93,7 @@ impl Service {
             terminals: Mutex::default(),
             next_terminal: AtomicU64::new(0),
             remote_terminal: AtomicBool::new(false),
+            attached: Mutex::default(),
         })
     }
 
@@ -408,6 +412,16 @@ impl Service {
             deck.store.audit(c.id, "you", "asked", &format!("{}: {}", provider.name(), deck_core::memory::shorten(prompt, 200)))?;
             bridge::request(&deck, id, provider, prompt, image, &tools)?
         };
+        // What you attached from your desktop goes with a question asked at this computer.
+        let desk = if !web && args["desktop"] == true { lock(&self.attached).clone() } else { None };
+        if let Some(seen) = &desk {
+            request.system.push_str(desktop::RULES);
+            request.prompt.push_str(&format!("\n\nAttached from my desktop, app \"{}\":\n", seen.app));
+            request.prompt.extend(seen.screen.lines().map(|l| format!("| {l}\n")));
+            if seen.picture.is_some() {
+                request.image.clone_from(&seen.picture);
+            }
+        }
         // This reply's own cancel flag. `stop` still cancels it (it sets this one too); `cancel_reply` sets only this.
         let cancelled = Arc::new(AtomicBool::new(false));
         *lock(&self.reply_cancel) = Some(cancelled.clone());
@@ -436,8 +450,20 @@ impl Service {
         if web {
             bridge::record_web_reply(&lock(&self.deck), id, prompt, &reply)?;
         } else {
-            if let Some(url) = bridge::record_reply(&lock(&self.deck), id, provider, prompt, &reply)? {
+            let suggested = desk.as_ref().and_then(|seen| desktop::suggestion(&reply, seen));
+            let (mut reply, mut question) = (reply, prompt.to_string());
+            if let Some(seen) = &desk {
+                question.push_str(&format!("\n(with what {} shows)", seen.app));
+                *lock(&self.attached) = None;
+            }
+            if let Some(Err(why)) = &suggested {
+                reply.push_str(&format!("\n\n(The suggested desktop action is not offered: {why}.)"));
+            }
+            if let Some(url) = bridge::record_reply(&lock(&self.deck), id, provider, &question, &reply)? {
                 emit("open_url", json!({"id": id, "url": url}));
+            }
+            if let (Some(seen), Some(Ok((line, label)))) = (&desk, &suggested) {
+                self.offer(id, &seen.app, line, label)?;
             }
         }
         self.view(id)
@@ -705,7 +731,14 @@ impl Service {
                 }
                 self.view(id)
             }
+            // Your desktop: only this computer's own window.
+            c if c.starts_with("desktop_") && !local_paths => Err("only the window of this computer can use its desktop".into()),
+            c if c.starts_with("desktop_") => self.desktop_command(c, args),
+            "ask" if args["desktop"] == true && !local_paths => Err("only the window of this computer can use its desktop".into()),
             "ask" => self.ask(args, emit),
+            "decide" if !local_paths && args["approve"] == true && self.is_desktop(args)? => {
+                Err("approve a desktop action on the computer it acts on".into())
+            }
             "decide" => self.decide(args, emit),
             "investigate" => self.investigate(args, emit),
             "approve_read_only" => self.approve_read_only(args, emit),

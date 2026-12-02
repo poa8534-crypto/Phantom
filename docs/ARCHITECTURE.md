@@ -139,7 +139,7 @@ sharing across restarts until unticked, which also discards the code. The app mu
 
 A paired machine can ask questions, approve suggestions and **run typed commands on the PC**. It cannot read
 files by path, open the tool bench or capture the PC's screen. Screen capture and the tool bench always act
-on the machine you sit at. Local models run on the PC.
+on the machine you sit at, and so does "Control" (`docs/DESKTOP_CONTROL.md`). Local models run on the PC.
 
 ## Speed
 

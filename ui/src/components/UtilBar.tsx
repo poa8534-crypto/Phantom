@@ -1,4 +1,4 @@
-import { Camera, Server, Wrench } from 'lucide-react';
+import { Camera, MousePointerClick, Server, Wrench } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { RemoteState } from '../api';
 import type { AgentModelId } from '../types';
@@ -14,6 +14,7 @@ interface Props {
   onSelectModel: (m: AgentModelId) => void;
   onConnectionChange: (state: RemoteState) => void;
   onCapture: () => void;
+  onControl: () => void;
   onBench: () => void;
   onBackend: () => void;
   /** What is happening, and this challenge's facts. */
@@ -23,7 +24,7 @@ interface Props {
 }
 
 /** The right-most bar: where the work runs, who answers, and the tools around it. */
-export function UtilBar({ modelId, connected, onSelectModel, onConnectionChange, onCapture, onBench, onBackend, children, footer }: Props) {
+export function UtilBar({ modelId, connected, onSelectModel, onConnectionChange, onCapture, onControl, onBench, onBackend, children, footer }: Props) {
   const button =
     'w-full h-8 px-2.5 rounded-lg border border-slate-300 dark:border-white/12 hover:border-emerald-500/60 hover:bg-emerald-500/8 text-[12px] text-slate-700 dark:text-slate-200 flex items-center gap-2 transition';
   return (
@@ -43,6 +44,9 @@ export function UtilBar({ modelId, connected, onSelectModel, onConnectionChange,
       <Section title="Toolbench">
         <button type="button" onClick={onCapture} className={button}>
           <Camera className="w-3.5 h-3.5" /> Capture
+        </button>
+        <button type="button" onClick={onControl} className={button}>
+          <MousePointerClick className="w-3.5 h-3.5" /> Control
         </button>
         <button type="button" onClick={onBench} className={button}>
           <Wrench className="w-3.5 h-3.5" /> Bench

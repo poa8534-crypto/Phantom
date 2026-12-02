@@ -819,6 +819,7 @@ dependencies = [
  "base64",
  "deck-bridge",
  "deck-core",
+ "desktopctl",
  "libc",
  "password-hash",
  "serde",
@@ -826,6 +827,13 @@ dependencies = [
  "sha2",
  "shell-words",
  "ureq",
+]
+
+[[package]]
+name = "desktopctl"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
