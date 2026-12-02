@@ -8,3 +8,4 @@ target-*/
 node_modules/
 ui/node_modules
 harness/gen/
+finetune/data/
