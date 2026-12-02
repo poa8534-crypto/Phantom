@@ -184,8 +184,35 @@ pub fn check(spec: &Value, facts: &Value) -> Vec<String> {
                 bad.push(format!("section {n}: the number {num} is not in the facts"));
             }
         }
+        bad.extend(wrong_context(&rest, facts).into_iter().map(|w| format!("section {n}: {w}")));
     }
     bad
+}
+
+/// A true number attached to the wrong thing: "2 high" when the facts say 1 high. Looks at a number followed within
+/// three words by a severity name, and compares it with that severity's count (or its percentage share).
+pub fn wrong_context(text: &str, facts: &Value) -> Vec<String> {
+    let sev: Vec<(String, f64)> = facts["series"]["severity"].as_array().into_iter().flatten()
+        .map(|r| (r["label"].as_str().unwrap_or("").to_string(), r["value"].as_f64().unwrap_or(0.0))).collect();
+    let total: f64 = sev.iter().map(|(_, v)| v).sum();
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !(c.is_alphanumeric() || c == '%')).filter(|w| !w.is_empty()).collect();
+    let mut found = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let digits = w.trim_end_matches('%');
+        let Ok(value) = digits.parse::<f64>() else { continue };
+        let percent = w.ends_with('%');
+        for next in words.iter().skip(i + 1).take(3) {
+            if let Some((label, count)) = sev.iter().find(|(l, _)| l == next) {
+                let expected = if percent { if total > 0.0 { (100.0 * count / total).round() } else { 0.0 } } else { *count };
+                if (value - expected).abs() > 0.5 {
+                    found.push(format!("`{w} {label}` does not match the facts ({label}: {count})"));
+                }
+                break;
+            }
+        }
+    }
+    found
 }
 
 fn column(rows: &[(String, usize)]) -> String {
@@ -373,6 +400,16 @@ mod tests {
         s["sections"][1]["series"] = json!("nope");
         assert!(check(&s, &facts()).join("|").contains("not offered"));
         assert!(check(&json!({"sections": 3}), &facts())[0].contains("list"));
+    }
+
+    #[test]
+    fn a_true_number_on_the_wrong_severity_is_caught() {
+        let f = facts();
+        assert!(wrong_context("One is rated high and 3 are low.", &f).is_empty());
+        assert!(wrong_context("There are 25% high and 75% low findings.", &f).is_empty());
+        let bad = wrong_context("3 high findings and 1 low.", &f);
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(check(&spec("There are 3 high findings."), &f).join("|").contains("does not match"));
     }
 
     #[test]
