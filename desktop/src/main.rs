@@ -4,7 +4,7 @@ use base64::Engine;
 use deck_core::deck::Paths;
 use deck_core::{kits, process};
 use deck_service::remote::{self, Host, Listener, PORT, Settings};
-use deck_service::{MAX_UPLOAD, Service};
+use deck_service::{MAX_UPLOAD, Service, auth};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -33,7 +33,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the app lock is closed. The voice uses it too.
+fn locked(app: &AppHandle) -> bool {
+    app.try_state::<App>().is_none_or(|a| a.service.is_locked())
+}
+
 impl App {
+    /// Refuses while the app is locked. Every window command that does not go through `call` starts with it.
+    fn guard(&self) -> Reply<()> {
+        if self.service.is_locked() { Err(auth::LOCKED.into()) } else { Ok(()) }
+    }
+
     fn current(&self) -> Option<Host> {
         let address = lock(&self.host).clone()?;
         lock(&self.settings).hosts.iter().find(|h| h.address == address).cloned()
@@ -81,9 +91,12 @@ fn call(window: AppHandle, app: State<App>, command: String, mut args: Value) ->
             let _ = window.emit(event, payload);
         }
     };
-    let Some(host) = app.current() else {
+    // The lock is this computer's own, even while a paired host is in use.
+    let host = app.current().filter(|_| !auth::is_auth_command(&command));
+    let Some(host) = host else {
         return app.service.call(&command, &args, true, &emit).map_err(text);
     };
+    app.guard()?;
     let mut command = command;
     if command == "add_file" {
         // The file is on this machine, so send its contents.
@@ -101,13 +114,15 @@ fn call(window: AppHandle, app: State<App>, command: String, mut args: Value) ->
 }
 
 #[tauri::command(async)]
-fn remote_state(app: State<App>) -> Value {
-    app.remote_state()
+fn remote_state(app: State<App>) -> Reply<Value> {
+    app.guard()?;
+    Ok(app.remote_state())
 }
 
 /// Online machines in the tailnet, for the drop-down.
 #[tauri::command(async)]
-fn peers() -> Reply<Value> {
+fn peers(app: State<App>) -> Reply<Value> {
+    app.guard()?;
     Ok(remote::peers()
         .map_err(text)?
         .into_iter()
@@ -117,6 +132,7 @@ fn peers() -> Reply<Value> {
 
 #[tauri::command(async)]
 fn set_sharing(app: State<App>, on: bool) -> Reply<Value> {
+    app.guard()?;
     if on {
         {
             let mut settings = lock(&app.settings);
@@ -137,6 +153,7 @@ fn set_sharing(app: State<App>, on: bool) -> Reply<Value> {
 
 #[tauri::command(async)]
 fn set_remote_terminal(app: State<App>, on: bool) -> Reply<Value> {
+    app.guard()?;
     lock(&app.settings).terminal = on;
     app.service.remote_terminal.store(on, Ordering::SeqCst);
     app.save()?;
@@ -146,6 +163,7 @@ fn set_remote_terminal(app: State<App>, on: bool) -> Reply<Value> {
 /// Pair with a host. It is only remembered if the code is accepted.
 #[tauri::command(async)]
 fn add_host(app: State<App>, name: String, address: String, code: String) -> Reply<Value> {
+    app.guard()?;
     let (address, code) = (address.trim().to_string(), code.trim().to_lowercase());
     remote::call(&address, PORT, &code, "doctor", &json!({}), &|_, _| {}).map_err(text)?;
     {
@@ -160,6 +178,7 @@ fn add_host(app: State<App>, name: String, address: String, code: String) -> Rep
 
 #[tauri::command(async)]
 fn use_host(app: State<App>, address: Option<String>) -> Reply<Value> {
+    app.guard()?;
     if let Some(a) = &address
         && !lock(&app.settings).hosts.iter().any(|h| &h.address == a)
     {
@@ -171,6 +190,7 @@ fn use_host(app: State<App>, address: Option<String>) -> Reply<Value> {
 
 #[tauri::command(async)]
 fn forget_host(app: State<App>, address: String) -> Reply<Value> {
+    app.guard()?;
     lock(&app.settings).hosts.retain(|h| h.address != address);
     if lock(&app.host).as_deref() == Some(address.as_str()) {
         *lock(&app.host) = None;
@@ -181,7 +201,8 @@ fn forget_host(app: State<App>, address: String) -> Reply<Value> {
 
 /// Windows of the machine you are sitting at, never the host's.
 #[tauri::command(async)]
-fn windows() -> Reply<Value> {
+fn windows(app: State<App>) -> Reply<Value> {
+    app.guard()?;
     let list = Paths::system().map_err(text)?.screen().windows().map_err(text)?;
     Ok(list
         .into_iter()
@@ -190,14 +211,16 @@ fn windows() -> Reply<Value> {
 }
 
 #[tauri::command(async)]
-fn capture(window: u32) -> Reply<String> {
+fn capture(app: State<App>, window: u32) -> Reply<String> {
+    app.guard()?;
     let jpeg = Paths::system().map_err(text)?.screen().capture(window).map_err(text)?;
     Ok(base64::engine::general_purpose::STANDARD.encode(jpeg))
 }
 
 /// Open the plain tool window, optionally on one tool with arguments filled in.
 #[tauri::command(async)]
-fn open_bench(program: Option<String>, args: Option<String>) -> Reply<()> {
+fn open_bench(app: State<App>, program: Option<String>, args: Option<String>) -> Reply<()> {
+    app.guard()?;
     let paths = Paths::system().map_err(text)?;
     let bench = kits::which("ctfdeck-bench")
         .or_else(|| Some(paths.project.join("target/release/ctfdeck")).filter(|p| p.is_file()))
