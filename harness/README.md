@@ -10,10 +10,32 @@ database). It speaks the existing remote access protocol over Tailscale (`crates
 2. On the Mac: install Tailscale, sign in to the same tailnet, open Phantom Harness.
 3. Type the PC's Tailscale address (`100.x.y.z`) and the pairing code.
 
-It can list and start chats, ask, approve or reject a suggested command (with the typed `confirmed` where the
+Besides the Mac feature below, it can list and start chats, ask, approve or reject a suggested command (with the typed `confirmed` where the
 PC asks for it), answer the permission card for a practice lab, and stop. It cannot type commands, send
 files, use voice, or confirm client or contest targets: do those on the PC. The pairing code is kept in a
 file only your user can read, not in the Keychain.
+
+## Letting the assistant see and use the Mac
+
+Uses [agent-desktop](https://github.com/vercel-labs/agent-desktop) (reads and operates apps through macOS
+Accessibility). Install it on the Mac with `brew install agent-desktop`; it is not bundled.
+
+1. "This Mac", choose an app, "Look". "What will be sent" shows exactly what goes.
+2. Ask your question. The app's elements go with it, to the model you chose (**Claude means they leave your
+   computers**), and stay in that chat on the PC.
+3. If the reply suggests an action, a card names the element. Nothing happens until "Do it on this Mac".
+4. After it, the app is looked at again, and that goes with your next message.
+
+`src/mac.rs` decides what may run: looking, click, type, set value, select, check, scroll, focus, key presses,
+and launching an app by name. Never `--headed`, `--force`, batches, sandboxes, the clipboard, screenshots or
+program arguments. Typing into a terminal app does run commands there, so read the card.
+
+macOS has to allow it: System Settings, Privacy & Security, Accessibility, add Phantom Harness. This is what
+agent-desktop's source suggests (the app that starts it needs the grant); it is not tried. Because the app is
+not signed with a developer certificate, expect to grant it again after installing a newer build.
+
+agent-desktop was read, not audited, at 1.4.0 (commit 3f4e8f8); Homebrew may give a newer version. **It has
+never run with this harness**: the loop was tested with a stand-in script.
 
 ## Build for an Intel Mac
 

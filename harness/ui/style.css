@@ -25,3 +25,6 @@ pre.live { color: var(--dim); max-height: 220px; overflow-y: auto; flex: none; }
 .error { color: var(--bad); margin: 0; padding: 0 12px; overflow-wrap: anywhere; }
 #ask { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
 #prompt { flex: 1; resize: vertical; }
+.bar { padding: 8px 10px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+.bar pre { max-height: 180px; overflow: auto; margin: 6px 0 0; font: 12px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#mac-app { min-width: 180px; }

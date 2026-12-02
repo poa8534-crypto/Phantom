@@ -1,8 +1,11 @@
 //! Phantom Harness: type here, the paired computer does everything else.
 //!
-//! No model, tool or database is on this machine. It speaks the protocol of
+//! No model or database is on this machine. The one thing it does here is look at and use this
+//! Mac when you say so (`mac.rs`). It speaks the protocol of
 //! `crates/service/src/remote.rs`: a `POST /rpc` over Tailscale carrying the
 //! pairing code, answered by one JSON object per line.
+
+mod mac;
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -115,9 +118,35 @@ fn call(app: AppHandle, command: String, args: Value) -> Result<Value, String> {
     })
 }
 
+/// Where `agent-desktop` replies are written for a moment before they are read.
+fn scratch(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_cache_dir().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn mac_apps(app: AppHandle) -> Result<Vec<String>, String> {
+    mac::apps(&scratch(&app)?)
+}
+
+#[tauri::command(async)]
+fn mac_look(app: AppHandle, name: String) -> Result<Value, String> {
+    mac::look(&name, &scratch(&app)?)
+}
+
+/// Whether a suggested line is allowed, without running it.
+#[tauri::command]
+fn mac_check(line: String) -> Result<Vec<String>, String> {
+    mac::parse(&line)
+}
+
+#[tauri::command(async)]
+fn mac_act(app: AppHandle, line: String) -> Result<String, String> {
+    mac::act(&line, &scratch(&app)?)
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![paired, pair, forget, call])
+        .invoke_handler(tauri::generate_handler![paired, pair, forget, call, mac_apps, mac_look, mac_check, mac_act])
         .run(tauri::generate_context!())
         .expect("could not start the window");
 }

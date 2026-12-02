@@ -307,3 +307,5 @@ Add at the bottom: time, who, what. Mark requests with **REQUEST** and answer th
   for their buttons; Settings screen (`ui/src/components/modals/SettingsModal.tsx`) with archived chats and voice
   choice (new `archived_challenges` command; `speak` takes `voice`); new `harness/` thin client for an Intel Mac and
   `.github/workflows/mac-harness.yml` (never run).
+- (2 Dec, night) `harness/src/mac.rs`: the thin client can look at and use the Mac with `agent-desktop`. Models get no
+  tools: a ```desktop line in a reply is parsed against a fixed list and needs a click on the Mac.

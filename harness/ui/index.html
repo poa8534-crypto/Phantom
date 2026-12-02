@@ -25,9 +25,19 @@
         <option value="qwen">Qwen</option>
         <option value="inkling">Inkling</option>
       </select>
+      <button type="button" id="mac-open" aria-pressed="false">This Mac</button>
       <button type="button" id="refresh">Refresh</button>
       <button type="button" id="forget">Disconnect</button>
     </header>
+    <div id="mac" class="bar" hidden>
+      <div class="row">
+        <select id="mac-app" aria-label="App to look at"></select>
+        <button type="button" id="mac-look">Look</button>
+        <button type="button" id="mac-drop" hidden>Do not send it</button>
+        <span id="mac-note" class="who"></span>
+      </div>
+      <details id="mac-seen" hidden><summary>What will be sent</summary><pre></pre></details>
+    </div>
     <section id="log" aria-live="polite"></section>
     <p class="error" id="error"></p>
     <form id="ask">
