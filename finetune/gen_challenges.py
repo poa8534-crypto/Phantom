@@ -97,7 +97,7 @@ def morse_task(rng, f):
              "l": ".-..", "m": "--", "n": "-.", "o": "---", "p": ".--.", "q": "--.-", "r": ".-.", "s": "...", "t": "-", "u": "..-", "v": "...-",
              "w": ".--", "x": "-..-", "y": "-.--", "z": "--..", "0": "-----", "1": ".----", "2": "..---", "3": "...--", "4": "....-", "5": ".....",
              "6": "-....", "7": "--...", "8": "---..", "9": "----.", "_": "..--.-", "{": "-.--.", "}": "-.--.-"}
-    return "A signal was recorded as Morse code (letters separated by spaces): " + " ".join(table[c] for c in f), "Decode it and give the flag."
+    return "A signal was recorded as Morse code (letters separated by spaces): " + " ".join(table[c] for c in f[5:-1]), "This is the text inside flag{...} (Morse has no braces). Decode it and give the full flag in lowercase."
 
 
 def log_task(rng, f):

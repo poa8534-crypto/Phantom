@@ -17,12 +17,19 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
 def encode(tok, messages, limit):
-    prompt = tok.apply_chat_template(messages[:-1], tokenize=False, add_generation_prompt=True)
-    full = prompt + messages[-1]["content"] + tok.eos_token
-    p = tok(prompt, add_special_tokens=False)["input_ids"]
-    f = tok(full, add_special_tokens=False)["input_ids"][:limit]
-    labels = [-100] * len(p) + f[len(p):]
-    return f, labels[: len(f)]
+    """Loss only on assistant turns (all of them for tool-use conversations)."""
+    ids, labels, pos = [], [], 0
+    for i, m in enumerate(messages):
+        if m["role"] != "assistant":
+            continue
+        prompt = tok.apply_chat_template(messages[:i], tokenize=False, add_generation_prompt=True)
+        assert prompt.startswith(prompt[:pos]) and len(prompt) >= pos
+        ctx = tok(prompt[pos:], add_special_tokens=False)["input_ids"]
+        ans = tok(m["content"] + tok.eos_token, add_special_tokens=False)["input_ids"]
+        ids += ctx + ans
+        labels += [-100] * len(ctx) + ans
+        pos = len(prompt) + len(m["content"]) + len(tok.eos_token)
+    return ids[:limit], labels[:limit]
 
 
 def main():

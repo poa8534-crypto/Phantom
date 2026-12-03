@@ -12,7 +12,7 @@ families it never saw?
 ## Why not fine-tune Inkling or Qwen-27B
 
 Inkling-2-Mini (17.8 GB at Q4) and Qwen-27B (Q3) do not fit LoRA training on 16 GB, and the same card is used to run
-them. The trainable model is a smaller open one (to be chosen, 1B to 4B). The comparison that matters is
+them. The trainable model is a smaller open one (1B to 2.5B at most: a 4B does not train on the 16 GB card). The comparison that matters is
 *small base* vs *small fine-tuned* vs the big local models vs Claude as an upper reference.
 
 ## Data (all self-generated, authorised, verifiable)

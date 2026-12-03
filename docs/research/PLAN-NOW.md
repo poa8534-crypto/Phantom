@@ -35,3 +35,11 @@ Keep this file current. If I lose track, this is the truth. A copy lives in the 
 - Only authorised targets: generated local tasks, a lab the test owns, the owner's own accounts.
 - Do not restart a job that the system killed for memory unless asked, except as the owner agreed (the measurement waits for the fine-tuning queue).
 - Write every finding into this vault.
+
+## Standing goal (user, night of 2026-12-03): never leave the machine idle
+Queue order, all automatic: Granite eval finishes -> Morse re-score (Claude, API only; `finetune/rescore_morse.sh`) -> full report measurement (`run_measurement.sh`). To do next in the gaps: re-score the small models on Morse; design the tool-use tier data (model runs a decoder, no GPU needed to write it).
+
+## Decision 2026-12-03 (owner)
+- Fine-tuning base models are capped at 2.5B parameters (Qwen2.5-1.5B, Qwen2.5-0.5B, Granite-MoE small). The 4B ran out of GPU memory on the 16 GB card (LoRA step, OOM at 12:17), so it is dropped.
+- Order: first test the Phantom Voice application (screen vision, go-away/quit, memory), THEN return to fine-tuning and to the 500M-2B voice model.
+- Tool tier state: 600/600 teacher traces done (571 correct), `data/sft_tools.jsonl` has 265 kept; run `finetune/run_tools.sh` (now on Qwen2.5-1.5B) when resuming.

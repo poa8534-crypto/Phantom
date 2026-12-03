@@ -65,6 +65,7 @@ pub fn context(store: &Store, challenge: &Challenge, budget: usize) -> Result<St
 
     if !challenge.target.is_empty() {
         out += &format!("Target: {}\n", shorten(&challenge.target, 300));
+        out += &crate::urlrole::url_brief(challenge);
     }
     if !challenge.scratchpad.trim().is_empty() {
         out += "\n## Student's scratchpad\n";
