@@ -171,7 +171,7 @@ export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: 
           <span className={title}>Report</span>
         </div>
         {/* A 2x2 grid: four buttons in one row overlapped each other in the narrow side panel. */}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-2">
           <button
             type="button"
             className={`${primary} w-full px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5`}
@@ -182,6 +182,11 @@ export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: 
             <FileText className="w-3.5 h-3.5" aria-hidden />
             <span>Make PDF report</span>
           </button>
+        </div>
+        {/* The PDF is the report. The rest are other ways to write the same record, kept out of the way. */}
+        <details className="group">
+          <summary className={`${faint} cursor-pointer select-none`}>Other ways to write it up</summary>
+          <div className="mt-2 grid grid-cols-2 gap-2">
           <button
             type="button"
             className={`${button} w-full px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5`}
@@ -206,7 +211,13 @@ export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: 
             <PenTool className="w-3.5 h-3.5" aria-hidden />
             <span>Ask the writer</span>
           </button>
-        </div>
+          </div>
+          <ul className={`${faint} mt-2 space-y-1 list-disc pl-4`}>
+            <li><b>Design with AI</b>: a model lays out the PDF and writes its wording; Phantom checks every number against the record.</li>
+            <li><b>Writeup from record</b>: plain notes of what was done, written instantly from the record, no model.</li>
+            <li><b>Ask the writer</b>: a model turns the record into a readable walkthrough.</li>
+          </ul>
+        </details>
         {writeup ? (
           <>
             <textarea readOnly rows={14} value={writeup} className={`${field} w-full h-auto py-2 font-mono`} />

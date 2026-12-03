@@ -134,6 +134,54 @@ impl Service {
         Ok(json!({"challenge": self.view(id)?, "refused": refused}))
     }
 
+    /// When a challenge has just been solved, make the solve report (default on; setting `solve_report` = 0 turns it
+    /// off). Once per solution, only on success, never allowed to disturb the run it follows.
+    pub(crate) fn maybe_solve_report(&self, id: &str, emit: &Emit) {
+        let _ = self.try_solve_report(id, emit);
+    }
+
+    fn try_solve_report(&self, id: &str, emit: &Emit) -> Result<()> {
+        use deck_bridge::solved;
+        let (c, flags, key) = {
+            let deck = lock(&self.deck);
+            if deck.store.setting("solve_report")?.as_deref() == Some("0") {
+                return Ok(());
+            }
+            let c = deck_bridge::challenge(&deck, id)?;
+            let flags = solved::solved_flags(&deck, &c)?;
+            if flags.is_empty() {
+                return Ok(());
+            }
+            let key = solved::solution_key(&flags);
+            if deck.store.setting(&format!("solved_report.{}", c.id))?.as_deref() == Some(key.as_str()) {
+                return Ok(()); // already made for exactly these flags
+            }
+            (c, flags, key)
+        };
+        // Pictures of the Phantom window at the moment of the solve (a failure only means a report without them).
+        let mut shots = Vec::new();
+        let screen = lock(&self.deck).paths.screen();
+        // (Tests set CTFDECK_NO_SCREENSHOTS so they never photograph the real desktop.)
+        let windows = if std::env::var_os("CTFDECK_NO_SCREENSHOTS").is_some() { Err("off".into()) } else { screen.windows() };
+        if let Ok(windows) = windows {
+            if let Some(w) = windows.iter().find(|w| w.title.contains("Phantom") && !w.title.contains("Voice")) {
+                if let Ok(jpeg) = screen.capture(w.id) {
+                    shots.push(deck_bridge::solved::Shot { caption: format!("The Phantom window when the flag was found ({})", flags[0].1), jpeg });
+                }
+            }
+        }
+        let name = {
+            let deck = lock(&self.deck);
+            let page = solved::html(&deck, &c, &shots)?;
+            let name = deck_bridge::report::make_from(&deck, &c, &page, &format!("solved-{}", deck_bridge::report::stamp()))?;
+            deck.store.set_setting(&format!("solved_report.{}", c.id), &key)?;
+            deck.store.audit(c.id, "phantom", "made a solve report", &name)?;
+            name
+        };
+        emit("solved_report", json!({"id": id, "name": name, "flags": flags.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>()}));
+        Ok(())
+    }
+
     /// A page that may describe the task is fetched and recorded before the agents start, so they read what it says
     /// (a plain site under test is left to the scan). One request, checked against the scope like any other.
     pub(crate) fn read_target_page(&self, id: &str) {

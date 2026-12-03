@@ -354,6 +354,7 @@ impl Service {
                         deck_core::verify::watch_output(&deck.store, &c, &run.preview, &deck_core::deck::today())?;
                     }
                 }
+                self.maybe_solve_report(id, emit); // only does anything when a flag has just solved it
                 return Ok((done.run, message));
             }
             if new.is_empty() {
@@ -769,7 +770,13 @@ impl Service {
             }
             "web_curl" => Ok(json!(http_request(args)?.as_curl())),
             "add_hypothesis" | "set_hypothesis" | "add_finding" | "resolve_question" | "flag_state" => {
-                self.record(command, args)
+                let done = self.record(command, args);
+                if command == "flag_state" {
+                    if let Ok(id) = text(args, "id") {
+                        self.maybe_solve_report(id, emit); // a person marking a flag verified can solve it too
+                    }
+                }
+                done
             }
             "routing" => bridge::investigate::routing(&lock(&self.deck)),
             "set_route" => {
@@ -1329,4 +1336,42 @@ mod tests {
         assert!(root.join(".config/ctfdeck/auth.hash").is_file());
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn a_solved_challenge_gets_one_solve_report_and_an_unsolved_one_gets_none() {
+        unsafe { std::env::set_var("CTFDECK_NO_SCREENSHOTS", "1") };
+        let (root, service, id) = with_findings("solve-report");
+        let events = std::sync::Mutex::new(Vec::<String>::new());
+        let emit = |name: &str, _: Value| events.lock().unwrap().push(name.to_string());
+        let reports = |service: &Service| {
+            let deck = lock(&service.deck);
+            let c = bridge::challenge(&deck, &id).unwrap();
+            bridge::report::list(&deck, c.id).unwrap().into_iter().filter(|r| r.0.starts_with("solved-")).count()
+        };
+        // Not solved: no flag at all, then a flag only seen inside a file.
+        service.maybe_solve_report(&id, &emit);
+        assert_eq!(reports(&service), 0);
+        {
+            let deck = lock(&service.deck);
+            let c = bridge::challenge(&deck, &id).unwrap();
+            deck.store.add_flag(c.id, "flag{only_in_a_file_1}", "file x.bin").unwrap();
+        }
+        service.maybe_solve_report(&id, &emit);
+        assert_eq!(reports(&service), 0, "a flag seen inside a file is not a solve");
+        // Solved: a flag found in the output of a step that ran.
+        {
+            let deck = lock(&service.deck);
+            let c = bridge::challenge(&deck, &id).unwrap();
+            deck.store.add_flag(c.id, "flag{found_in_output_2}", "run:1").unwrap();
+        }
+        service.maybe_solve_report(&id, &emit);
+        assert_eq!(reports(&service), 1);
+        assert!(events.lock().unwrap().iter().any(|e| e == "solved_report"));
+        // The same solution does not make a second report; turning it off stops it for good.
+        service.maybe_solve_report(&id, &emit);
+        assert_eq!(reports(&service), 1);
+        if std::env::var_os("CTFDECK_KEEP_TEST_DATA").is_none() {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
 }

@@ -186,6 +186,9 @@ export const api = {
   /** The model asked to show a page, and the backend allowed it. */
   onOpenUrl: (handler: (id: string, url: string) => void) =>
     listen<{ id: string; url: string }>('open_url', (e) => handler(e.payload.id, e.payload.url)),
+  /** A challenge was solved: its report, with screenshots, was made. */
+  onSolvedReport: (handler: (id: string, name: string, flags: string[]) => void) =>
+    listen<{ id: string; name: string; flags: string[] }>('solved_report', (e) => handler(e.payload.id, e.payload.name, e.payload.flags)),
   /** Output of a tool while it runs. */
   onOutput: (handler: (id: string, text: string) => void) =>
     listen<{ id: string; text: string }>('output', (e) => handler(e.payload.id, e.payload.text)),

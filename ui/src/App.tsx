@@ -420,6 +420,17 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
       }
     })();
   }, [activeId0, pending0, done0, scanning]);
+  // Solved: the report with screenshots was made on its own. Say so, and show it under Outputs.
+  useEffect(() => {
+    const stop = api.onSolvedReport((_id, _name, flags) => {
+      window.dispatchEvent(new Event(REPORTS_CHANGED));
+      showToast(`Solved${flags[0] ? `: ${flags[0]}` : ''}. The report with screenshots is ready under Outputs.`);
+    });
+    return () => {
+      stop.then((f) => f());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // The model asked to show a page, and the backend allowed it (the target, or an address you wrote). Once per reply.
   useEffect(() => {
     const stop = api.onOpenUrl((id, url) => {
