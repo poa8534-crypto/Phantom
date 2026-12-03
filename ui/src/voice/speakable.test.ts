@@ -97,3 +97,9 @@ test('an address to show in the Browser is neither read out nor called code', ()
   const text = speakable('Opening it.\n```open\nhttps://example.com/a\n```\nHave a look.');
   assert.ok(!text.includes('example.com') && !text.includes('more on screen'), text);
 });
+
+test('a refused suggestion is not read out and never claims a card is on screen', () => {
+  const reply = 'Try this.\n\n```text\nls -la\n```\n\n(The suggested command is not offered: there is nothing yet to run a command against; add a file or a target first.)';
+  const said = speakable(reply);
+  assert.doesNotMatch(said, /not offered|approve|I suggest a command/);
+});

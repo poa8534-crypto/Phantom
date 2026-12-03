@@ -38,6 +38,9 @@ export function speakable(reply: string, opts: { pointers?: boolean } = {}): str
 
   // Sources are for the screen: never read out.
   reply = reply.replace(/^\s*SRC:.*$/gm, ' ');
+  // The app's own note that a suggestion was refused is for the screen: it is never read out, and with the command
+  // gone there is nothing "on screen for you to approve".
+  reply = reply.replace(/\(The suggested (?:command|desktop action) is not offered:[^)]*\)/g, ' ');
   let text = reply.replace(FENCE, (_all, lang: string) => {
     if (lang === 'run') hasCommand = true;
     else if (lang !== 'open') hasCode = true; // an address to show in the Browser is not code to read out

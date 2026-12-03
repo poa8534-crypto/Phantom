@@ -593,6 +593,8 @@ pub fn record_reply(
         }
     }
     if let Some(Err(why)) = &proposal {
+        // The block stays readable but is no longer a command block, so nothing points at a card that was never made.
+        reply = reply.replace("```run", "```text");
         reply += &format!("\n\n(The suggested command is not offered: {why}.)");
     }
     deck.record_reply(&c, provider, question, &reply)?;

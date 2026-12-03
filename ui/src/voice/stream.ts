@@ -41,7 +41,9 @@ export class ReplyStream {
     const out = this.take(true);
     const taken = out.length; // already counted by take()
     if (this.capped) out.push('The rest is on screen.');
-    const pointer = screenPointer(this.raw);
+    // A suggestion the app refused is stored as plain text with a note: nothing is waiting for approval, so say nothing.
+    const refused = full !== undefined && /\(The suggested (?:command|desktop action) is not offered:/.test(full);
+    const pointer = screenPointer(refused ? full : this.raw);
     if (pointer) out.push(...sentences(pointer));
     this.count += out.length - taken;
     return out;

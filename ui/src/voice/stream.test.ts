@@ -94,3 +94,11 @@ test('the stored text finishes what the pieces left out', () => {
   s.push('Hello there. How are');
   assert.deepEqual(s.finish('Hello there. How are you today?'), ['How are you today?']);
 });
+
+test('a command the app refused is not announced as waiting on screen', () => {
+  const s = new ReplyStream();
+  const said: string[] = [];
+  for (const piece of ['Look at the page. ', '```run\nls\n```\n']) said.push(...s.push(piece));
+  said.push(...s.finish('Look at the page. \n```text\nls\n```\n\n(The suggested command is not offered: there is nothing yet to run a command against.)'));
+  assert.doesNotMatch(said.join(' '), /on screen for you to approve|I suggest a command/);
+});

@@ -74,3 +74,9 @@ export function useOverlay(active: boolean, payload: OverlayState) {
     if (show) emit('overlay-state', { ...payload, visible: true }).catch(() => {});
   }, [payload.state, payload.caption, payload.heard, payload.said, payload.mood]); // eslint-disable-line react-hooks/exhaustive-deps
 }
+
+/** "Go away": the orb is gone this instant, with no fade and no subtitles left behind. */
+export function dismissOverlay() {
+  emit('overlay-state', { state: 'idle', caption: '', visible: false }).catch(() => {});
+  invoke('overlay_hide', { delayMs: 0 }).catch(() => {});
+}

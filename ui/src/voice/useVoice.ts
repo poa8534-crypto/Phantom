@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { speakable, sentences } from './speakable';
 import { ReplyStream } from './stream';
 import { lastIdBefore } from './asking';
+import { dismissIntent } from './dismiss';
+import { dismissOverlay } from './overlay';
 import { ACKNOWLEDGEMENTS, moodOf, nextPace, paceIntent, PITCH, SPEED, type Mood } from './mood';
 import { api } from '../api';
 import { initialTurn, orbFor, step, type TurnAction, type TurnEvent, type TurnMetrics, type TurnPhase, type TurnState } from './turns';
@@ -121,6 +123,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
   // The reply being spoken as it is written, and what the owner heard of the last one that was cut off.
   const stream = useRef<ReplyStream | null>(null);
   const streamId = useRef(0);
+  const lastAsked = useRef(false);
   const cancelReply = useRef(onCancelReply);
   cancelReply.current = onCancelReply;
   const workingNow = useRef(working);
@@ -177,6 +180,7 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
     (id: number, text: string) => {
       const m = moodOf(text);
       setMood(m);
+      lastAsked.current = /\?["')\]]*\s*$/.test(text.trim()); // her last sentence was a question: a short "no" answers it
       if (saidClear.current) clearTimeout(saidClear.current);
       // A new reply starts a new subtitle; later sentences of the same reply follow it, the last two kept.
       // Decided now: when React runs the update, the id has already moved on.
@@ -232,6 +236,23 @@ export function useVoice({ onAsk, onNotice, challengeId, messages, working, leve
           send({ cmd: alwaysOnRef.current ? 'rearm' : 'stop' });
           level.current = 0;
           waiting.current = null;
+        }
+        else if (a.type === 'ask' && dismissIntent(a.text, lastAsked.current)) {
+          // "Go away", checked on the subtitle the moment the words appear: nothing is asked of the model, she stops
+          // talking, and the orb leaves the screen at once. A short "no" or "never mind" right after one of her own
+          // questions is an answer, and is not taken for this.
+          setHeard('');
+          setSaid('');
+          askSeq.current++;
+          waiting.current = null;
+          stream.current = null;
+          clearAck();
+          send({ cmd: 'stop_speaking' });
+          send({ cmd: alwaysOnRef.current ? 'rearm' : 'stop' });
+          level.current = 0;
+          lastAsked.current = false;
+          dispatchRef.current({ type: 'voice-off' });
+          dismissOverlay();
         }
         else if (a.type === 'ask' && paceIntent(a.text)) {
           // "Talk faster": done here, at once, without asking the model (which would only say it cannot).
