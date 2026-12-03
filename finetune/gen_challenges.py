@@ -106,12 +106,60 @@ def log_task(rng, f):
     return "This access log was found on a server:\n" + "\n".join(lines), "One request leaks a secret. Find it, decode it and give the flag."
 
 
+def atbash_task(rng, f):
+    table = str.maketrans(string.ascii_lowercase, string.ascii_lowercase[::-1])
+    return f"A mirrored alphabet cipher (a<->z, b<->y, ...) was used: {f.translate(table)}", "Undo it and give the flag."
+
+
+def binary_task(rng, f):
+    return "The flag was written as 8-bit groups: " + " ".join(f"{ord(c):08b}" for c in f), "Convert the bits back to text and give the flag."
+
+
+def urlenc_task(rng, f):
+    return "A parameter in a link was percent-encoded: " + "".join(f"%{ord(c):02x}" for c in f), "Decode it and give the flag."
+
+
+def rail_task(rng, f):
+    rails = rng.choice([2, 3, 4])
+    fence = [[] for _ in range(rails)]
+    row, step = 0, 1
+    for c in f:
+        fence[row].append(c)
+        if row == 0:
+            step = 1
+        elif row == rails - 1:
+            step = -1
+        row += step
+    return f"A rail fence cipher with {rails} rails produced: " + "".join("".join(r) for r in fence), "Undo it and give the flag."
+
+
+def repxor_task(rng, f):
+    key = bytes(rng.randint(1, 255) for _ in range(rng.choice([2, 3, 4])))
+    data = bytes(b ^ key[i % len(key)] for i, b in enumerate(f.encode())).hex()
+    return f"Each byte of the flag was XORed with a repeating {len(key)}-byte key: hex {data}", "The flag starts with 'flag{'. Use that to recover the key and the flag."
+
+
+def subst_task(rng, f):
+    letters = list(string.ascii_lowercase)
+    shuffled = letters[:]
+    rng.shuffle(shuffled)
+    enc = dict(zip(letters, shuffled))
+    table = " ".join(f"{k}={v}" for k, v in enc.items())
+    return f"A substitution cipher maps each plain letter to a cipher letter ({table}). Ciphertext: " + "".join(enc.get(c, c) for c in f), "Reverse the mapping and give the flag."
+
+
+def decimal_task(rng, f):
+    return "The flag was written as decimal character codes: " + ",".join(str(ord(c)) for c in f), "Convert the numbers to text and give the flag."
+
+
 TRAIN = {"base64": base64_task, "hex": hex_task, "rot": rot_task, "xor": xor_task, "chain": chain_task, "reverse": reverse_task}
+TRAIN_NEW = {"atbash": atbash_task, "binary": binary_task, "urlenc": urlenc_task, "rail": rail_task, "repxor": repxor_task,
+             "subst": subst_task, "decimal": decimal_task}  # more kinds of "write code to undo it", none of them a held-out family
 HELD_OUT = {"vigenere": vigenere_task, "jwt": jwt_task, "morse": morse_task, "log_leak": log_task}
 
 
 def make(split, n, seed):
-    families = TRAIN if split == "train" else HELD_OUT
+    families = {"train": TRAIN, "train_new": TRAIN_NEW}.get(split, HELD_OUT)
     names = sorted(families)
     rng = random.Random(seed)
     for i in range(n):
@@ -123,7 +171,7 @@ def make(split, n, seed):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--split", choices=["train", "held_out"], required=True)
+    ap.add_argument("--split", choices=["train", "train_new", "held_out"], required=True)
     ap.add_argument("--n", type=int, default=60)
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
