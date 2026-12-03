@@ -316,3 +316,5 @@ Add at the bottom: time, who, what. Mark requests with **REQUEST** and answer th
   `orb/ParticleSphere.tsx`). Voice worker: new `mute`, `unmute`, `mics` commands, and `start`/`arm`/`rearm` take `mic`.
   While muted nothing opens the microphone.
 - (3 Dec) Windows: what is Linux-only and how to start is in `docs/WINDOWS.md`. Nothing built on Windows yet.
+- (3 Dec) `desktopctl` now refuses everything on Windows (`available()`); the shared crate and `harness/` compile for
+  `x86_64-pc-windows-msvc` (checked on Kali, never run). Build job: `.github/workflows/windows-harness.yml`.

@@ -122,7 +122,17 @@ pub const HERE: System = if cfg!(target_os = "macos") { System::Mac } else { Sys
 
 /// The argument list to run, rebuilt from an allowed command, or why it is refused.
 pub fn parse(line: &str) -> Result<Vec<String>, String> {
+    available()?;
     parse_for(line, HERE)
+}
+
+/// Desktop control is refused where its rules are not written yet.
+pub fn available() -> Result<(), String> {
+    // Windows needs its own list first: PowerShell, cmd, Windows Terminal, the Run box, Windows-key shortcuts.
+    if cfg!(windows) {
+        return Err("control of the computer is not available on Windows yet".into());
+    }
+    Ok(())
 }
 
 pub fn parse_for(line: &str, system: System) -> Result<Vec<String>, String> {
@@ -183,6 +193,8 @@ pub fn parse_for(line: &str, system: System) -> Result<Vec<String>, String> {
 }
 
 fn program() -> Result<PathBuf, String> {
+    // Every command, look and picture starts the tool through here.
+    available()?;
     // An app opened from Finder does not have Homebrew on its PATH, so the places are named.
     let named = std::env::var_os("PHANTOM_AGENT_DESKTOP").map(PathBuf::from);
     let places: Vec<PathBuf> = if HERE == System::Mac {
@@ -202,15 +214,22 @@ fn program() -> Result<PathBuf, String> {
 
 /// Run an already parsed command and read its one JSON reply.
 fn run(args: &[String], scratch: &Path) -> Result<Value, String> {
+    available()?;
     {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(scratch.join("state")).map_err(|e| e.to_string())?;
+        let mut folder = std::fs::DirBuilder::new();
+        folder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(scratch.join("state")).map_err(|e| e.to_string())?;
     }
     // A file, not a pipe: a helper left running could hold a pipe open for ever.
     let path = scratch.join(format!("reply-{}-{:?}.json", std::process::id(), std::thread::current().id()));
     let out = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).map_err(|e| e.to_string())?
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        file.open(&path).map_err(|e| e.to_string())?
     };
     let mut child = Command::new(program()?)
         .args(args)

@@ -52,6 +52,12 @@ The repositories are private: sign in to GitHub when Git asks.
   `git config --global core.autocrlf false` before cloning. There is no `.gitattributes`, so Git for Windows
   would give the shell scripts Windows line endings and they would fail.
 
+## Decided: choice A (3 December)
+
+The owner types on Windows and the work happens on the Kali PC. `harness/` has been prepared for that (see
+`harness/README.md`, "Windows") but has **not been compiled or run on Windows**. Next: build it there, pair it,
+then consider voice (speech on Windows, work on Kali).
+
 ## What is tied to Linux
 
 ### `harness/` (choice A): the shortest path

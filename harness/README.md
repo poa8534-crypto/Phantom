@@ -40,6 +40,22 @@ not signed with a developer certificate, expect to grant it again after installi
 agent-desktop was read, not audited, at 1.4.0 (commit 3f4e8f8); Homebrew may give a newer version. **It has
 never run with this harness**: the loop was tested with a stand-in script.
 
+## Windows
+
+The typing window: chat, approvals and the practice-lab card. "This Mac" is hidden, and `desktopctl` refuses
+everything on Windows until it has Windows rules.
+
+On the Windows PC (Git, Rust with the Visual Studio C++ build tools, Node.js):
+
+    git clone https://github.com/poa8534-crypto/Phantom.git
+    cd Phantom\harness
+    npx @tauri-apps/cli@2.13.0 build --bundles nsis
+
+The installer is in `harness\target\release\bundle\nsis\`. It is not signed: SmartScreen warns, choose
+"More info", then "Run anyway". `.github/workflows/windows-harness.yml` builds the same on GitHub (run by hand).
+
+**Never built or run on Windows.**
+
 ## Build for an Intel Mac
 
 A Mac app cannot be built on Linux. `.github/workflows/mac-harness.yml` builds a `.dmg` for x86_64 on

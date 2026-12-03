@@ -5,11 +5,13 @@
 //! `crates/service/src/remote.rs`: a `POST /rpc` over Tailscale carrying the
 //! pairing code, answered by one JSON object per line.
 
+// No black console window behind the app on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
@@ -88,11 +90,13 @@ fn pair(app: AppHandle, host: String, code: String) -> Result<(), String> {
     let path = file(&app)?;
     std::fs::create_dir_all(path.parent().ok_or("no settings folder")?).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&path);
-    // Only its owner can read the file with the code.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    // Only its owner can read the file with the code. On Windows the user's own AppData folder,
+    // where this is, is already closed to other users.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
         .open(&path)
         .and_then(|mut f| f.write_all(json!({"address": host.trim(), "code": code}).to_string().as_bytes()))
         .map_err(|e| e.to_string())
@@ -115,6 +119,12 @@ fn call(app: AppHandle, command: String, args: Value) -> Result<Value, String> {
             let _ = app.emit(name, payload);
         }
     })
+}
+
+/// Whether this computer can be looked at and used from here.
+#[tauri::command]
+fn can_control() -> bool {
+    desktopctl::available().is_ok()
 }
 
 /// Where `agent-desktop` replies are written for a moment before they are read.
@@ -161,7 +171,7 @@ fn mac_act(app: AppHandle, line: String, target: String, refs: Vec<String>) -> R
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![paired, pair, forget, call, mac_apps, mac_look, mac_check, mac_shot, mac_act])
+        .invoke_handler(tauri::generate_handler![paired, pair, forget, call, can_control, mac_apps, mac_look, mac_check, mac_shot, mac_act])
         .run(tauri::generate_context!())
         .expect("could not start the window");
 }

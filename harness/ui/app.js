@@ -251,6 +251,8 @@ async function load(quiet = false) {
 }
 
 async function show() {
+  // On Windows there is no control of this computer yet: the button is not offered.
+  $('mac-open').hidden = !(await invoke('can_control'));
   const host = await invoke('paired');
   $('pairing').hidden = !!host;
   $('app').hidden = !host;
