@@ -90,11 +90,14 @@
 .vs-dark.vs-toast { background: rgba(22, 32, 40, 0.95); border-color: rgba(255, 255, 255, 0.15); }
 .vs-toast svg { color: #34d399; }
 
-.vs-ended { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.2); }
-.vs-dark.vs-ended { background: rgba(0, 0, 0, 0.65); }
-.vs-ended > div { width: 100%; max-width: 384px; padding: 28px; border-radius: 24px; text-align: center; background: var(--end-bg); border: 1px solid var(--line); box-shadow: var(--shadow); }
-.vs-ended .vs-tile { margin: 0 auto 16px; width: 48px; height: 48px; border-radius: 16px; background: var(--accent-soft); color: var(--accent); }
-.vs-ended h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--ink); }
-.vs-ended p { margin: 6px 0 24px; font-size: 14px; color: var(--soft); }
-.vs-ended button { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 12px 20px; border: 0; border-radius: 999px; font-size: 14px; font-weight: 500; background: #059669; color: #fff; }
-.vs-dark.vs-ended button { background: #10b981; color: #020617; }
+.vs-ended { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(24, 24, 27, 0.15); backdrop-filter: blur(2px); }
+.vs-dark.vs-ended { background: rgba(0, 0, 0, 0.45); }
+.vs-ended > div { position: relative; width: 100%; max-width: 360px; padding: 24px; border-radius: 16px; text-align: center; background: var(--end-bg); border: 1px solid var(--line); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.22); }
+.vs-ended .vs-tile { margin: 0 auto 16px; width: 44px; height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.2); color: #10b981; }
+.vs-ended h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+.vs-ended p { margin: 6px 0 20px; font-size: 12px; line-height: 1.6; color: var(--soft); }
+.vs-ended .vs-close { position: absolute; top: 14px; right: 14px; display: inline-flex; padding: 6px; border: 0; border-radius: 8px; background: transparent; color: var(--soft); cursor: pointer; }
+.vs-ended .vs-close:hover { background: rgba(0, 0, 0, 0.05); color: var(--ink); }
+.vs-dark.vs-ended .vs-close:hover { background: rgba(255, 255, 255, 0.06); }
+.vs-ended .vs-go { width: 100%; height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 20px; border: 0; border-radius: 12px; font-size: 12px; font-weight: 500; background: #0e9f6e; color: #fff; box-shadow: 0 4px 16px rgba(16, 185, 129, 0.2); cursor: pointer; }
+.vs-ended .vs-go:hover { background: #10b981; }

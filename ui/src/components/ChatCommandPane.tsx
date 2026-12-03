@@ -4,6 +4,7 @@ import {
   Camera,
   FileUp,
   Globe,
+  Info,
   Mic,
   Plus,
   Pencil,
@@ -18,6 +19,7 @@ import {
   type TargetAnswer,
   type ThemeMode,
 } from '../types';
+import { splitNotice } from './notice';
 import { TargetCard } from './TargetCard';
 import { ScanCard } from './ScanCard';
 import { ConnectionMenu } from './ConnectionMenu';
@@ -290,7 +292,7 @@ export function ChatCommandPane({
           type="button"
           disabled={isBusy}
           onClick={() => onSendCommand(text)}
-          className="px-3 py-1.5 rounded-full border border-slate-300 dark:border-white/12 hover:border-emerald-500/60 hover:bg-emerald-500/8 text-[12px] text-slate-700 dark:text-slate-200 whitespace-nowrap transition disabled:opacity-50"
+          className="px-3 py-1 rounded-full border bg-white dark:bg-[#181D27] border-[#DFE4EC] dark:border-[#262E3D] shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-zinc-50 dark:hover:bg-[#1F2633] hover:border-emerald-500/60 text-[11.5px] font-medium text-zinc-700 dark:text-zinc-300 whitespace-nowrap transition disabled:opacity-50"
         >
           {label}
         </button>
@@ -343,7 +345,7 @@ export function ChatCommandPane({
               : 'Ask about the challenge. The agent suggests a tool; you decide whether it runs.'
           }
         />
-        <div className="flex items-center justify-between pt-1">
+        <div className="flex items-center justify-between pt-2 mt-1 border-t border-black/[0.04] dark:border-white/[0.05]">
           <div className="flex items-center gap-0.5">
             <button type="button" onClick={onPickFile} title="Add a file" aria-label="Add a file" className={iconBtn}>
               <FileUp className="w-4 h-4" />
@@ -436,14 +438,14 @@ export function ChatCommandPane({
   return (
     <section className="relative flex-1 min-w-[300px] h-full flex flex-col min-h-0 overflow-hidden bg-slate-50 dark:bg-[#0a0e0d]">
       {/* Header */}
-      <header className="@container relative z-20 h-[52px] shrink-0 px-3 border-b border-slate-200 dark:border-white/8 flex items-center gap-2">
+      <header className="@container relative z-20 h-12 shrink-0 px-4 border-b border-slate-200 dark:border-white/8 flex items-center gap-2">
         {newChat}
         <span aria-hidden className="h-4 w-px bg-slate-200 dark:bg-white/10 shrink-0" />
         <div className="min-w-0 flex items-center gap-2">
-          <span className="text-[13.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+          <span className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100 truncate">
             {activeChallenge.name}
           </span>
-          <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 shrink-0 @max-sm:hidden">
+          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-black/[0.05] text-zinc-500 dark:bg-white/[0.06] dark:text-zinc-400 shrink-0 @max-sm:hidden">
             {activeChallenge.category}
           </span>
           <button
@@ -510,36 +512,48 @@ export function ChatCommandPane({
           {activeChallenge.messages.map((msg) => {
             const mine = msg.role === 'operator';
             return (
-              <div key={msg.id} data-approval={msg.approval?.id} className={mine ? 'flex justify-end' : 'space-y-2.5'}>
+              <div key={msg.id} data-approval={msg.approval?.id} className={mine ? 'flex justify-end' : 'pl-3.5 border-l-2 border-emerald-500/60 space-y-2.5 max-w-[92%]'}>
                 {mine ? (
-                  <div className="max-w-[85%] rounded-2xl rounded-br-md px-3.5 py-2 bg-emerald-600/15 dark:bg-emerald-500/12 border border-emerald-500/25 text-[13.5px] leading-relaxed text-slate-900 dark:text-slate-50 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  <div className="max-w-[75%] rounded-2xl rounded-br-sm px-3.5 py-2.5 bg-[#DCF2E8] border border-[#BDE5D3] dark:bg-emerald-500/15 dark:border-emerald-500/25 text-[13px] leading-relaxed text-zinc-900 dark:text-emerald-100 whitespace-pre-wrap [overflow-wrap:anywhere]">
                     <MessageBody text={msg.text} onOpenLink={onOpenLink} />
                   </div>
                 ) : (
                   <>
                     <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                      <span className="font-semibold text-slate-700 dark:text-slate-300">Phantom Agent</span>
-                      <span className="font-mono">{msg.timestamp}</span>
-                      {msg.modelLabel && <span className="font-mono text-emerald-700 dark:text-emerald-400/80">{msg.modelLabel}</span>}
+                      <span className="font-semibold text-slate-800 dark:text-slate-100">Phantom Agent</span>
+                      <span>{msg.timestamp}</span>
+                      {msg.modelLabel && (
+                        <span className="px-1.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-medium text-[10px]">{msg.modelLabel}</span>
+                      )}
                     </div>
-                    <div
-                      className={`text-[13.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] ${
-                        msg.isError
-                          ? 'rounded-xl border border-red-400/50 bg-red-500/8 px-3 py-2 text-red-700 dark:text-red-300'
-                          : 'text-slate-800 dark:text-slate-100'
-                      }`}
-                    >
-                      {/* The tool card below already shows the command. */}
-                      <MessageBody
-                        text={
-                          msg.approval
-                            ? msg.text.replace(/```run[\s\S]*?```/, '').replace(/\n{3,}/g, '\n\n').trim()
-                            : msg.text
-                        }
-                        isError={msg.isError}
-                        onOpenLink={onOpenLink}
-                      />
-                    </div>
+                    {(() => {
+                      // The app's own note at the end of a reply (a refused command, a paused challenge) is shown
+                      // as a quiet notice box, not as part of the answer.
+                      const shown = msg.approval
+                        ? msg.text.replace(/```run[\s\S]*?```/, '').replace(/\n{3,}/g, '\n\n').trim()
+                        : msg.text;
+                      const { body, notice } = msg.isError ? { body: shown, notice: '' } : splitNotice(shown);
+                      return (
+                        <>
+                          <div
+                            className={`text-[13px] leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere] ${
+                              msg.isError
+                                ? 'rounded-xl border border-red-400/50 bg-red-500/8 px-3 py-2 text-red-700 dark:text-red-300'
+                                : 'text-zinc-700 dark:text-zinc-300'
+                            }`}
+                          >
+                            {/* The tool card below already shows the command. */}
+                            <MessageBody text={body} isError={msg.isError} onOpenLink={onOpenLink} />
+                          </div>
+                          {notice && (
+                            <div className="mt-2 px-3 py-2 rounded-lg border text-[11.5px] leading-relaxed flex items-start gap-2 bg-zinc-100/90 border-zinc-200/90 text-zinc-600 dark:bg-amber-500/[0.07] dark:border-amber-500/20 dark:text-amber-200/80">
+                              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-500" />
+                              <span>{notice}</span>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                     {msg.approval && (
                       <ToolCard
                         approval={msg.approval}
@@ -560,7 +574,7 @@ export function ChatCommandPane({
             <div className="space-y-2.5">
               {pendingPrompt && (
                 <div className="flex justify-end">
-                  <div className="max-w-[85%] rounded-2xl rounded-br-md px-3.5 py-2 bg-emerald-600/15 dark:bg-emerald-500/12 border border-emerald-500/25 text-[13.5px] text-slate-900 dark:text-slate-50 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  <div className="max-w-[75%] rounded-2xl rounded-br-sm px-3.5 py-2.5 bg-[#DCF2E8] border border-[#BDE5D3] dark:bg-emerald-500/15 dark:border-emerald-500/25 text-[13px] leading-relaxed text-zinc-900 dark:text-emerald-100 whitespace-pre-wrap [overflow-wrap:anywhere]">
                     {pendingPrompt}
                   </div>
                 </div>

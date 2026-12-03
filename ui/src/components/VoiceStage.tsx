@@ -1,4 +1,4 @@
-import { AudioLines, CheckCircle2, Mic, MicOff, Moon, RotateCcw, Square, Sun, X } from 'lucide-react';
+import { CheckCircle2, Mic, MicOff, Moon, RotateCcw, Square, Sun, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ParticleSphere, type SphereState } from '../orb/ParticleSphere';
 import type { VoiceOrbState } from '../orb/VoiceOrb';
@@ -163,11 +163,14 @@ export function VoiceStage({
     return (
       <div data-covers className={`${look} vs-ended`} onMouseDown={(e) => e.target === e.currentTarget && setEnded(false)}>
         <div role="dialog" aria-label="Voice session ended">
-          <div className="vs-tile"><AudioLines size={24} /></div>
+          <button type="button" className="vs-close" title="Dismiss" aria-label="Dismiss" onClick={() => setEnded(false)}>
+            <X size={16} />
+          </button>
+          <div className="vs-tile"><Mic size={20} /></div>
           <h2>Voice session ended</h2>
           <p>Audio stream disconnected cleanly. Ready whenever you want to talk again.</p>
-          <button type="button" onClick={() => { setEnded(false); onStartVoice(); }}>
-            <RotateCcw size={14} /> Start new voice session
+          <button type="button" className="vs-go" onClick={() => { setEnded(false); onStartVoice(); }}>
+            <RotateCcw size={14} /> <span>Start new voice session</span>
           </button>
         </div>
       </div>

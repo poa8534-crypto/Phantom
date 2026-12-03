@@ -1,3 +1,4 @@
+import { BookOpen, FileText, PenTool, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, type Routing } from '../../api';
 import { REPORTS_CHANGED } from '../Outputs';
@@ -173,16 +174,17 @@ export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: 
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            className={`${primary} w-full px-2 whitespace-nowrap`}
+            className={`${primary} w-full px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5`}
             disabled={busy}
             title="A PDF with charts, made only from what was recorded"
             onClick={() => onWork(async () => { const r = await api.reportPdf(id); window.dispatchEvent(new Event(REPORTS_CHANGED)); await api.openReport(id, r.name).catch(() => undefined); return null; }, 'PDF report made: see Outputs')}
           >
-            Make PDF report
+            <FileText className="w-3.5 h-3.5" aria-hidden />
+            <span>Make PDF report</span>
           </button>
           <button
             type="button"
-            className={`${button} w-full px-2 whitespace-nowrap`}
+            className={`${button} w-full px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5`}
             disabled={busy}
             title="The chosen runner designs the layout and wording; Phantom checks every number against the record and draws the charts. Claude is sent the recorded facts; Qwen and Inkling stay on this computer."
             onClick={() => onWork(async () => {
@@ -193,13 +195,16 @@ export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: 
               return null;
             }, 'Model-designed report made: see Outputs')}
           >
-            Design with AI
+            <Sparkles className="w-3.5 h-3.5 text-emerald-500" aria-hidden />
+            <span>Design with AI</span>
           </button>
-          <button type="button" className={`${button} w-full px-2 whitespace-nowrap`} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
-            Writeup from record
+          <button type="button" className={`${button} w-full px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5`} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
+            <BookOpen className="w-3.5 h-3.5 text-slate-400" aria-hidden />
+            <span>Writeup from record</span>
           </button>
-          <button type="button" className={`${primary} w-full px-2 whitespace-nowrap`} disabled={busy} onClick={() => ask(async () => { setWriteup((await api.writeup(id, true)).markdown); return null; }, 'Writeup ready')}>
-            Ask the writer
+          <button type="button" className={`${primary} w-full px-2 whitespace-nowrap inline-flex items-center justify-center gap-1.5`} disabled={busy} onClick={() => ask(async () => { setWriteup((await api.writeup(id, true)).markdown); return null; }, 'Writeup ready')}>
+            <PenTool className="w-3.5 h-3.5" aria-hidden />
+            <span>Ask the writer</span>
           </button>
         </div>
         {writeup ? (
