@@ -327,7 +327,7 @@ pub fn render(deck: &Deck, c: &Challenge, spec: &Value, facts: &Value) -> Result
             _ => {}
         }
     }
-    h += "<h2>How this report was made</h2><p class=\"muted\">The layout and the wording were written by a model; every number, chart and table was drawn by Phantom from the recorded runs, findings and your answers, and the wording was checked against them. Tool output is untrusted data and shown as quoted text only.</p></body></html>";
+    h += "<h2>How this report was made</h2><p class=\"muted\">The layout and the wording were written by a model; every number, chart and table was drawn by Phantom from the recorded runs, findings and your answers, and the wording was checked against them. Tool output is untrusted data and shown as quoted text only. The report lists what was found; it does not say what is not there.</p></body></html>";
     Ok(h)
 }
 
@@ -417,6 +417,16 @@ mod tests {
         s["sections"][1]["series"] = json!("nope");
         assert!(check(&s, &facts()).join("|").contains("not offered"));
         assert!(check(&json!({"sections": 3}), &facts())[0].contains("list"));
+    }
+
+    #[test]
+    fn the_designed_report_always_carries_the_what_is_not_there_caveat() {
+        // Written by Phantom, not by the model, so no design can leave it out.
+        let (root, deck, c) = crate::investigate::report_fixture("caveat");
+        let facts = super::facts(&deck, &c).unwrap();
+        let html = render(&deck, &c, &spec("Nothing special."), &facts).unwrap();
+        assert!(html.contains("it does not say what is not there"), "{html}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

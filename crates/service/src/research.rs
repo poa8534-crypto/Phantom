@@ -351,3 +351,72 @@ fn e2e_lab() {
     assert!(report["name"].as_str().unwrap().ends_with(".pdf"));
     assert!(!findings.is_empty(), "the analyst recorded nothing from the scan output");
 }
+
+/// A page that describes a task is read and solved, not scanned: the address is a challenge page, not the site to attack.
+fn task_page() -> (u16, std::sync::Arc<AtomicBool>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        listener.set_nonblocking(true).unwrap();
+        while !flag.load(Ordering::SeqCst) {
+            let Ok((mut s, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let body = "<html><title>Challenge 7: Mirror (50 points)</title><h1>Mirror</h1><p>A message was hidden by encoding it in base64: \
+                ZmxhZ3tiYXNlNjRfaXNfbm90X2VuY3J5cHRpb25fNDJ9</p><p>Decode it and submit the flag. Flags look like flag{...}.</p></html>";
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = s.write_all(reply.as_bytes());
+        }
+    });
+    (port, stop)
+}
+
+#[test]
+#[ignore]
+fn e2e_challenge_page() {
+    let (port, stop) = task_page();
+    let root = std::env::temp_dir().join(format!("deck-e2e-page-{}", std::process::id()));
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let paths = Paths { data: root.join("d"), home, project: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..") };
+    let service = Service::open_unlocked(paths).unwrap();
+    let emit = |_: &str, _: Value| {};
+    for role in ["analyst", "planner", "operator", "writer"] {
+        lock(&service.deck).store.set_setting(&format!("route.{role}"), "claude").unwrap();
+    }
+    let target = format!("http://127.0.0.1:{port}/challenges/7");
+    let made = service
+        .call("create_challenge", &json!({"name": "mirror", "category": "crypto", "target": target, "statement": "The task is at this link, solve it"}), true, &emit)
+        .unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    service.call("verify_target", &json!({"id": id, "answer": "lab"}), true, &emit).unwrap();
+    service.call("fetch_url", &json!({"id": id, "url": target}), true, &emit).unwrap();
+    // 1. The page is the task: no scan is offered against its server.
+    let refused = service.call("scan_plan", &json!({"id": id, "depth": "quick"}), true, &emit).unwrap_err().to_string();
+    println!("scan refused: {refused}");
+    assert!(refused.contains("challenge page"), "{refused}");
+    // 2. The agents read the page and work on what it asks.
+    let planned = service.call("investigate", &json!({"id": id, "role": "planner", "model": "claude"}), true, &emit).unwrap();
+    let hyp: Vec<String> = planned["challenge"]["hypotheses"].as_array().into_iter().flatten().map(|h| h["text"].to_string()).collect();
+    println!("hypotheses: {hyp:#?}");
+    let analysed = service.call("investigate", &json!({"id": id, "role": "analyst", "model": "claude"}), true, &emit).unwrap();
+    for f in analysed["challenge"]["findings"].as_array().into_iter().flatten() {
+        println!("  [{}] {} ({})", f["severity"], f["text"], f["source"]);
+    }
+    // 3. What the operator proposes is work on the task (decode), not a scan of the page's server.
+    let operated = service.call("investigate", &json!({"id": id, "role": "operator", "model": "claude"}), true, &emit).unwrap();
+    let steps = operated["challenge"]["experiments"].to_string();
+    println!("operator proposed: {}", deck_core::memory::shorten(&steps, 600));
+    for scanner in ["nmap", "ffuf", "nikto", "sqlmap", "gobuster"] {
+        assert!(!steps.contains(scanner), "the operator scanned a challenge page with {scanner}: {steps}");
+    }
+    stop.store(true, Ordering::SeqCst);
+    let all = format!("{hyp:?} {}", analysed["challenge"]["findings"]);
+    assert!(all.to_lowercase().contains("base64"), "the agents did not pick up the task the page states: {all}");
+}
+

@@ -24,3 +24,8 @@ test('right after her question a short no or never mind is an answer, but go awa
     assert.equal(dismissIntent(said, true), true, said);
   }
 });
+
+test('speech-model slips still dismiss, ordinary sentences do not', () => {
+  for (const said of ['That would be all.', 'That will be alls.', 'leave me alones.']) assert.equal(dismissIntent(said), true, said);
+  for (const said of ['what does less do', 'show me the bus', 'this is all', 'go on']) assert.equal(dismissIntent(said), false, said);
+});
