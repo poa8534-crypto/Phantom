@@ -6,6 +6,8 @@ import { flagsToShow } from './barStatus';
 interface SidebarProps {
   challenges: Challenge[];
   activeChallengeId: string;
+  /** The chat that is being worked on right now (the model is answering, a tool runs ...). */
+  busyChallengeId?: string | null;
   width: number;
   onSelectChallenge: (id: string) => void;
   onArchive: (id: string) => void;
@@ -18,6 +20,7 @@ interface SidebarProps {
 export function Sidebar({
   challenges,
   activeChallengeId,
+  busyChallengeId,
   width,
   onSelectChallenge,
   onArchive,
@@ -50,6 +53,7 @@ export function Sidebar({
       <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2 space-y-1.5">
         {challenges.map((c) => {
           const active = c.id === activeChallengeId;
+          const working = c.id === busyChallengeId;
           // As in the right bar: ones you rejected do not count.
           const flags = flagsToShow(c.flags).shown.length;
           return (
@@ -58,15 +62,18 @@ export function Sidebar({
               type="button"
               onClick={() => onSelectChallenge(c.id)}
               aria-current={active ? 'true' : undefined}
+              aria-busy={working || undefined}
               className={`w-full text-left rounded-xl pl-3 pr-3 group-hover:pr-16 group-focus-within:pr-16 py-1.5 flex items-center gap-2.5 transition-colors border ${
-                active
+                working
+                  ? 'bg-emerald-500/10 border-emerald-500/70 ring-1 ring-emerald-500/40 shadow-[0_0_14px_rgba(16,185,129,0.25)]'
+                  : active
                   ? 'bg-white dark:bg-white/10 border-slate-300 dark:border-white/20'
                   : 'border-slate-200 dark:border-white/10 hover:bg-slate-200/60 dark:hover:bg-white/5'
               }`}
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  active ? 'bg-emerald-500' : flags ? 'bg-amber-500' : 'bg-slate-400 dark:bg-slate-600'
+                  working ? 'bg-emerald-500 animate-pulse' : active ? 'bg-emerald-500' : flags ? 'bg-amber-500' : 'bg-slate-400 dark:bg-slate-600'
                 }`}
               />
               <span className="min-w-0">
@@ -76,6 +83,7 @@ export function Sidebar({
                 <span className="block text-[10.5px] font-mono text-slate-500 truncate">
                   {c.category}
                   {flags ? ` · ${flags} flag${flags > 1 ? 's' : ''}` : ''}
+                  {working ? ' · working' : ''}
                 </span>
               </span>
             </button>

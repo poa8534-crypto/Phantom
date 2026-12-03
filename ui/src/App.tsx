@@ -1,4 +1,5 @@
 import { checkProgress } from './checkProgress';
+import { nextBusyId } from './busyChat';
 import { CloudUpload } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
@@ -182,6 +183,12 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   const activeId = useRef('');
   activeId.current = activeChallenge?.id ?? '';
   busyRef.current = isBusy || running || isFetchingUrl || resolvingApprovalId !== null;
+  // The chat being worked on is marked in the left list, so you can tell which one is in use.
+  const [busyChatId, setBusyChatId] = useState<string | null>(null);
+  const activeIdNow = home ? '' : activeChallenge?.id ?? '';
+  useEffect(() => {
+    setBusyChatId((prev) => nextBusyId(prev, busyRef.current, activeIdNow));
+  }, [isBusy, running, isFetchingUrl, resolvingApprovalId, activeIdNow]);
 
   const replaceChallengeInState = useCallback((updated: Challenge) => {
     setWorkspace((prev) => {
@@ -727,6 +734,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
           <Sidebar
             challenges={workspace.challenges}
             activeChallengeId={home ? '' : activeChallenge.id}
+            busyChallengeId={busyChatId}
             width={sidebarWidth}
             onSelectChallenge={handleSelectChallenge}
             onArchive={(id) => retire(id, 'archive')}
