@@ -43,6 +43,34 @@ fn tags<'a>(page: &'a str, lower: &str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// The words on a page, as a reader sees them: scripts and styles dropped, tags removed, entities decoded, white space
+/// squeezed. A task described on a page lives here, not in the first bytes of its HTML.
+pub fn readable_text(page: &str) -> String {
+    let lower = page.to_ascii_lowercase();
+    let mut out = String::with_capacity(page.len() / 2);
+    let mut at = 0;
+    while at < page.len() {
+        let Some(open) = lower[at..].find('<').map(|i| at + i) else {
+            out.push_str(&page[at..]);
+            break;
+        };
+        out.push_str(&page[at..open]);
+        // skip whole <script> and <style> blocks
+        let skip = ["script", "style"].iter().find(|t| lower[open..].starts_with(&format!("<{t}")));
+        let close = match skip {
+            Some(t) => lower[open..].find(&format!("</{t}")).and_then(|i| lower[open + i..].find('>').map(|j| open + i + j)),
+            None => lower[open..].find('>').map(|i| open + i),
+        };
+        out.push(' ');
+        match close {
+            Some(c) => at = c + 1,
+            None => break,
+        }
+    }
+    let decoded = out.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn inspect(page: &str, headers: &str) -> Value {
     // ASCII lowercasing keeps byte positions, so indexes work on the original.
     let lower = page.to_ascii_lowercase();
@@ -100,6 +128,7 @@ pub fn inspect(page: &str, headers: &str) -> Value {
         "endpoints": endpoints,
         "headers": headers,
         "rawSnippet": deck_core::memory::shorten(page, 4000),
+        "text": deck_core::memory::shorten(&readable_text(page), 20_000),
         "flags": flags::find(&format!("{headers}\n{page}")),
     })
 }
@@ -371,6 +400,18 @@ impl HttpRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_readable_text_of_a_long_page_keeps_what_comes_late() {
+        let filler = "<p>filler</p>".repeat(900);
+        let page = format!("<html><head><style>body{{color:red}}</style><script>var x=1;</script></head><body>{filler}<p>The secret is Um9sbGlu &amp; more</p>{filler}</body></html>");
+        let text = readable_text(&page);
+        assert!(text.contains("The secret is Um9sbGlu & more"), "kept from the middle of a long page");
+        assert!(!text.contains("color:red") && !text.contains("var x"));
+        let facts = inspect(&page, "");
+        assert!(facts["text"].as_str().unwrap().contains("Um9sbGlu"));
+        assert!(!facts["rawSnippet"].as_str().unwrap().contains("Um9sbGlu"), "the raw snippet is cut: that was the problem");
+    }
 
     #[test]
     fn redirects_are_read_and_made_absolute() {

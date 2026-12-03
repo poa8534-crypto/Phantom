@@ -216,7 +216,7 @@ pub fn state_text(deck: &Deck, c: &Challenge, budget: usize) -> Result<String> {
     }
     if let Some((id, data, _)) = s.evidence(c.id, "http")?.into_iter().next() {
         let v: Value = serde_json::from_str(&data)?;
-        evidence.push(format!("### http:{id}\n{}\n", shorten(&flatten(&v["page"]), if url_role(c) == UrlRole::Site { 2_500 } else { 6_000 })));
+        evidence.push(format!("### http:{id}\n{}\n", if url_role(c) == UrlRole::Site { shorten(&flatten(&v["page"]), 2_500) } else { deck_core::memory::page_view(&v["page"], 14_000) }));
     }
     for run in s.runs(c.id, 8)? {
         evidence.push(format!(
