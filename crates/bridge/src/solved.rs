@@ -17,13 +17,23 @@ pub struct Shot {
     pub jpeg: Vec<u8>,
 }
 
+/// Was this flag found in the output of a step that ran? Phantom writes that source as "run 5" (older notes: "run:5").
+pub fn from_run(source: &str) -> bool {
+    source.starts_with("run ") || source.starts_with("run:")
+}
+
+/// Is this flag's source that very run?
+fn from_this_run(source: &str, run: i64) -> bool {
+    source == format!("run {run}") || source == format!("run:{run}")
+}
+
 /// The flags that make this challenge solved: `(value, where it was found)`. Empty means not solved.
 pub fn solved_flags(deck: &Deck, c: &Challenge) -> Result<Vec<(String, String)>> {
     Ok(deck
         .store
         .flag_states(c.id)?
         .into_iter()
-        .filter(|(_, source, state)| state != "rejected" && (state == "verified" || state == "submitted" || source.starts_with("run:")))
+        .filter(|(_, source, state)| state != "rejected" && (state == "verified" || state == "submitted" || from_run(source)))
         .map(|(value, source, _)| (value, source))
         .collect())
 }
@@ -33,6 +43,23 @@ pub fn solution_key(flags: &[(String, String)]) -> String {
     let mut values: Vec<&str> = flags.iter().map(|(v, _)| v.as_str()).collect();
     values.sort_unstable();
     values.join("|")
+}
+
+/// A readable title: a challenge made from a pasted address is named by that address, so use the page, not the text.
+fn title_of(c: &Challenge) -> String {
+    let name = c.name.trim();
+    if !(name.starts_with("http://") || name.starts_with("https://")) {
+        return name.to_string();
+    }
+    let target = if c.target.trim().is_empty() { name.split_whitespace().next().unwrap_or(name) } else { c.target.trim() };
+    target.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string()
+}
+
+/// A short heading for a step: its purpose, else the start of the command on one line.
+fn heading(purpose: Option<&str>, command: &str) -> String {
+    let text = purpose.filter(|p| !p.is_empty()).unwrap_or(command);
+    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > 80 { format!("{}...", one.chars().take(80).collect::<String>()) } else { one }
 }
 
 fn minutes(ms: i64) -> String {
@@ -62,10 +89,10 @@ pub fn html(deck: &Deck, c: &Challenge, shots: &[Shot]) -> Result<String> {
         .win b{{font-size:15pt;color:#065f46}}.shot{{margin:8pt 0;page-break-inside:avoid}}\
         .shot img{{width:100%;border:1pt solid #cbd5e1;border-radius:4pt}}.step{{margin:8pt 0;page-break-inside:avoid}}\
         .step .n{{display:inline-block;background:#10b981;color:white;border-radius:50%;width:15pt;height:15pt;text-align:center;font-weight:700;margin-right:6pt}}\
-        </style></head><body>", esc(&c.name));
+        </style></head><body>", esc(&title_of(c)));
     h += &format!(
         "<div class=\"cover\"><div class=\"muted\">Phantom solve report</div><h1>Solved: {}</h1><div>{} · {} · {}</div></div>",
-        esc(&c.name),
+        esc(&title_of(c)),
         esc(&c.category),
         esc(&c.kind),
         esc(&today)
@@ -95,13 +122,13 @@ pub fn html(deck: &Deck, c: &Challenge, shots: &[Shot]) -> Result<String> {
     }
     for (i, r) in runs.iter().enumerate() {
         let command = &r.command;
-        let found = flags.iter().any(|(_, source)| source == &format!("run:{}", r.id));
+        let found = flags.iter().any(|(_, source)| from_this_run(source, r.id));
         // The proposal behind this run, for its purpose and, for a script, its full text.
         let proposal = proposals.iter().find(|p| p.run_id == Some(r.id));
         h += &format!(
             "<div class=\"step\"><span class=\"n\">{}</span><b>{}</b>{}",
             i + 1,
-            esc(&deck_core::memory::shorten(proposal.map(|p| p.purpose.as_str()).filter(|p| !p.is_empty()).unwrap_or(command), 220)),
+            esc(&heading(proposal.map(|p| p.purpose.as_str()), command)),
             if found { " <span class=\"sev\" style=\"background:#10b981\">flag found here</span>" } else { "" }
         );
         h += &format!("<div class=\"cmd\">$ {}</div>", esc(command));
@@ -172,6 +199,10 @@ mod tests {
         // The fixture has findings and runs; add a flag found in a run, and a rejected one that must not count.
         let run = deck.store.runs(c.id, 1).unwrap().first().map(|r| r.id).unwrap_or(1);
         deck.store.add_flag(c.id, "flag{decoy_000}", "file a.bin").unwrap();
+        // the way Phantom really writes it: "run 5"
+        deck.store.add_flag(c.id, "flag{spaced_run_9}", "run 9").unwrap();
+        assert_eq!(solved_flags(&deck, &c).unwrap().len(), 1);
+        deck.store.set_flag_state(c.id, "flag{spaced_run_9}", "rejected").unwrap();
         assert!(solved_flags(&deck, &c).unwrap().is_empty(), "a flag only seen inside a file is not a solve");
         deck.store.add_flag(c.id, "flag{real_123}", &format!("run:{run}")).unwrap();
         deck.store.set_flag_state(c.id, "flag{decoy_000}", "rejected").unwrap();
@@ -184,6 +215,21 @@ mod tests {
         assert!(!page.contains("flag{decoy_000}</div>"), "the rejected flag is not the answer");
         let none = html(&deck, &c, &[]).unwrap();
         assert!(none.contains("No screenshot could be taken"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_pasted_address_title_is_the_page_and_long_commands_are_shortened() {
+        let (root, _deck, mut c) = crate::investigate::report_fixture("solved3");
+        c.name = "https://cryptopals.com/sets/1/challenges/3 The task is on that page. Read it...".into();
+        c.target = "https://cryptopals.com/sets/1/challenges/3".into();
+        assert_eq!(title_of(&c), "cryptopals.com/sets/1/challenges/3");
+        c.name = "My lab".into();
+        assert_eq!(title_of(&c), "My lab");
+        let long = "python3 -I -c 'h=1b37373331363f78151b7f2b783431333d78397828372d363c78373e783a393b3736;b=bytes.fromhex(h);best=max(range(256))'";
+        let h = heading(None, long);
+        assert!(h.ends_with("...") && h.chars().count() <= 83, "{h}");
+        assert_eq!(heading(Some("Decode the hex string"), long), "Decode the hex string");
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -1361,7 +1361,7 @@ mod tests {
         {
             let deck = lock(&service.deck);
             let c = bridge::challenge(&deck, &id).unwrap();
-            deck.store.add_flag(c.id, "flag{found_in_output_2}", "run:1").unwrap();
+            deck.store.add_flag(c.id, "flag{found_in_output_2}", "run 1").unwrap();
         }
         service.maybe_solve_report(&id, &emit);
         assert_eq!(reports(&service), 1);

@@ -40,7 +40,7 @@ pub fn url_role(c: &Challenge) -> UrlRole {
         "solve the challenge at", "solve the task at", "the question is at", "the problem is at", "the problem is on",
     ];
     let weak_page = [
-        "read the page", "read this page", "read the url", "read this link", "read the link", "solve what",
+        "read the page", "read this page", "task is on", "on that page", "on this page", "read that page", "read it and solve", "solve it with", "read the url", "read this link", "read the link", "solve what",
         "solve the page", "the page says", "what the page", "follow the page", "follow the instructions",
     ];
     let site = [
@@ -102,6 +102,7 @@ mod tests {
     fn the_students_words_decide() {
         assert_eq!(url_role(&with("The task is at this link, solve it", "https://x.test/t")), UrlRole::Page);
         assert_eq!(url_role(&with("Read the page and solve what it asks", "https://x.test/t")), UrlRole::Page);
+        assert_eq!(url_role(&with("The task is on that page. Read it and solve it with a short script.", "https://x.test/t")), UrlRole::Page);
         assert_eq!(url_role(&with("Attack the website and find the flag", "https://x.test")), UrlRole::Site);
         assert_eq!(url_role(&with("pentest this", "http://10.0.0.5")), UrlRole::Site);
         assert_eq!(url_role(&with("Find the flag, 200 points", "https://x.test")), UrlRole::Unknown);
