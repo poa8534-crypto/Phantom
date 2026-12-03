@@ -320,7 +320,29 @@ fn e2e_lab() {
     }
     let report = step("model-designed report (Claude)", "report_ai", json!({"id": id, "model": "claude"})).unwrap();
     println!("report: {} fallback={} score={}", report["name"], report["fallback"], report["score"]);
+    // To see what the model wrote when the checker refuses it.
+    if std::env::var_os("CTFDECK_SHOW_DESIGN").is_some() {
+        let (c, facts) = {
+            let deck = lock(&service.deck);
+            let c = bridge::challenge(&deck, &id).unwrap();
+            let facts = bridge::report_ai::facts(&deck, &c).unwrap();
+            (c, facts)
+        };
+        let _ = c;
+        let design = service.design(deck_core::llm::Provider::Claude, &facts, &[], &crate::DesignOptions::default()).unwrap();
+        for (i, raw) in design.raw.iter().enumerate() {
+            println!("DESIGN attempt {}: {}", i + 1, raw);
+        }
+        println!("DESIGN problems: {:?}", design.problems);
+    }
     stop.store(true, Ordering::SeqCst);
+    // For comparing the designed report with the standard one made from the very same record.
+    if let Some(out) = std::env::var_os("CTFDECK_STANDARD_OUT") {
+        let deck = lock(&service.deck);
+        let c = bridge::challenge(&deck, &id).unwrap();
+        let name = bridge::report::make(&deck, &c).unwrap();
+        std::fs::copy(bridge::report::path_of(&deck, c.id, &name).unwrap(), out).unwrap();
+    }
     if let Some(out) = std::env::var_os("CTFDECK_DEMO_OUT") {
         let deck = lock(&service.deck);
         let c = bridge::challenge(&deck, &id).unwrap();

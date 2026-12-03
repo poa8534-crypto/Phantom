@@ -621,7 +621,12 @@ fn claude_with(program: &str, request: &Request, on_text: &mut dyn FnMut(&str)) 
         // `--foreground` keeps Claude in this process group, so it is stopped with us.
         .args(["--foreground", "600", program, "-p", "--safe-mode", "--tools", tools])
         .args(if request.web { vec!["--allowedTools", "WebSearch"] } else { vec![] })
-        .args(request.model.map_or(vec![], |m| vec!["--model", m]))
+        .args(match (request.model, std::env::var("CTFDECK_CLAUDE_MODEL").ok().filter(|m| m.starts_with("claude-"))) {
+            // An explicit choice for a test run (CTFDECK_CLAUDE_MODEL=claude-opus-4-8) wins over the built-in one.
+            (_, Some(m)) => vec!["--model".to_string(), m],
+            (Some(m), None) => vec!["--model".to_string(), m.to_string()],
+            (None, None) => vec![],
+        })
         .args(["--strict-mcp-config", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"])
         .args(["--no-session-persistence", "--system-prompt", &request.system])
