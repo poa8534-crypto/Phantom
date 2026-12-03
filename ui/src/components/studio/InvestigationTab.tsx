@@ -168,9 +168,12 @@ export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: 
       <div className={`${card} border-emerald-500/30`}>
         <div className="flex items-center gap-2">
           <span className={title}>Report</span>
+        </div>
+        {/* A 2x2 grid: four buttons in one row overlapped each other in the narrow side panel. */}
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            className={`${primary} ml-auto`}
+            className={`${primary} w-full px-2 whitespace-nowrap`}
             disabled={busy}
             title="A PDF with charts, made only from what was recorded"
             onClick={() => onWork(async () => { const r = await api.reportPdf(id); window.dispatchEvent(new Event(REPORTS_CHANGED)); await api.openReport(id, r.name).catch(() => undefined); return null; }, 'PDF report made: see Outputs')}
@@ -179,7 +182,7 @@ export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: 
           </button>
           <button
             type="button"
-            className={button}
+            className={`${button} w-full px-2 whitespace-nowrap`}
             disabled={busy}
             title="The chosen runner designs the layout and wording; Phantom checks every number against the record and draws the charts. Claude is sent the recorded facts; Qwen and Inkling stay on this computer."
             onClick={() => onWork(async () => {
@@ -192,10 +195,10 @@ export function InvestigationTab({ challenge, busy, onWork, onToast, modelId }: 
           >
             Design with AI
           </button>
-          <button type="button" className={button} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
+          <button type="button" className={`${button} w-full px-2 whitespace-nowrap`} onClick={() => api.writeup(id, false).then((w) => setWriteup(w.markdown)).catch((e) => onToast(String(e)))}>
             Writeup from record
           </button>
-          <button type="button" className={primary} disabled={busy} onClick={() => ask(async () => { setWriteup((await api.writeup(id, true)).markdown); return null; }, 'Writeup ready')}>
+          <button type="button" className={`${primary} w-full px-2 whitespace-nowrap`} disabled={busy} onClick={() => ask(async () => { setWriteup((await api.writeup(id, true)).markdown); return null; }, 'Writeup ready')}>
             Ask the writer
           </button>
         </div>
