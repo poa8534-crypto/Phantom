@@ -381,6 +381,9 @@ impl Service {
         if web && provider != Provider::Claude {
             return Err("web search needs Claude".into());
         }
+        if !web {
+            self.read_target_page(id); // a page that may be the task is read before the model is asked
+        }
         let mut request = if web {
             let deck = lock(&self.deck);
             let c = bridge::challenge(&deck, id)?;

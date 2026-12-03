@@ -395,7 +395,7 @@ fn e2e_challenge_page() {
         .unwrap();
     let id = made["id"].as_str().unwrap().to_string();
     service.call("verify_target", &json!({"id": id, "answer": "lab"}), true, &emit).unwrap();
-    service.call("fetch_url", &json!({"id": id, "url": target}), true, &emit).unwrap();
+    // No fetch_url here: starting the agents reads the page itself.
     // 1. The page is the task: no scan is offered against its server.
     let refused = service.call("scan_plan", &json!({"id": id, "depth": "quick"}), true, &emit).unwrap_err().to_string();
     println!("scan refused: {refused}");

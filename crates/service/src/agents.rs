@@ -126,11 +126,27 @@ impl Service {
             .map(|a| a.iter().filter_map(|v| v.as_i64()).take(6).map(|n| n.to_string()).collect())
             .unwrap_or_default();
         lock(&self.deck).store.set_setting(&format!("focus.{id}"), &focus.join(","))?;
+        self.read_target_page(id);
         let refused = match args["role"].as_str().and_then(Role::parse) {
             Some(role) => self.agent(id, role, emit)?.refused,
             None => self.think(id, emit)?,
         };
         Ok(json!({"challenge": self.view(id)?, "refused": refused}))
+    }
+
+    /// A page that may describe the task is fetched and recorded before the agents start, so they read what it says
+    /// (a plain site under test is left to the scan). One request, checked against the scope like any other.
+    pub(crate) fn read_target_page(&self, id: &str) {
+        let url = {
+            let deck = lock(&self.deck);
+            let Ok(c) = deck_bridge::challenge(&deck, id) else { return };
+            let has_page = deck.store.evidence(c.id, "http").map(|e| !e.is_empty()).unwrap_or(true);
+            if !deck_core::urlrole::is_web(&c) || deck_core::urlrole::url_role(&c) == deck_core::urlrole::UrlRole::Site || has_page {
+                return;
+            }
+            c.target.clone()
+        };
+        let _ = self.fetch(id, &url); // a failure leaves the agents to propose reading it themselves
     }
 
     /// Run one stored experiment that is already marked approved.

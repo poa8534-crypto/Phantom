@@ -83,6 +83,8 @@ export interface ScanOptions {
   quick: { command: string; why: string }[];
   standard: { command: string; why: string }[];
   deep: { command: string; why: string }[];
+  /** True when the address is a challenge page to read: no scan is offered. */
+  page?: boolean;
 }
 
 export interface ReportFile {

@@ -1,3 +1,4 @@
+import { checkProgress } from './checkProgress';
 import { CloudUpload } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
@@ -360,12 +361,14 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   }, [greetOn, workspace, lastName, voiceGreet, demoVoice]);
   // When a check starts running, the site itself appears on the right, once per challenge.
   const shownSite = useRef('');
+  // Rejecting a step, or changing a setting, is not a check starting: it must not pull the right panel to the site.
+  const siteOnRun = useRef(true);
   const sawRunning = useRef(false);
   const scanning = running || resolvingApprovalId !== null;
   if (scanning) sawRunning.current = true;
   useEffect(() => {
     const c = workspace?.challenges.find((x) => x.id === workspace.activeChallengeId);
-    if (!scanning || !c || !/^https?:\/\//i.test(c.targetUrl) || shownSite.current === c.id) return;
+    if (!scanning || !siteOnRun.current || !c || !/^https?:\/\//i.test(c.targetUrl) || shownSite.current === c.id) return;
     shownSite.current = c.id;
     setBrowserRequest((old) => ({ url: c.targetUrl, n: (old?.n ?? 0) + 1 }));
     setActiveTab('browser');
@@ -462,6 +465,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
 
   /** A long action whose result is a challenge, or nothing. */
   const work = async (action: () => Promise<unknown>, done: string) => {
+    siteOnRun.current = !/^(Rejected|Mode changed|Severity saved|Saved)/.test(done);
     setRunning(true);
     setLive('');
     try {
@@ -486,6 +490,7 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
     isolated?: boolean
   ) => {
     if (!activeChallenge) return;
+    siteOnRun.current = decision === 'approved';
     setResolvingApprovalId(approvalId);
     const id = activeChallenge.id;
     try {
@@ -665,9 +670,9 @@ export default function App({ demoVoice }: { demoVoice?: DemoVoice } = {}) {
   }
   // A check with several steps: how far along it is.
   const steps = home ? [] : activeChallenge.experiments;
-  const stepsDone = steps.filter((e) => e.status === 'approved').length;
-  if (steps.length > 1 && stepsDone > 0 && stepsDone < steps.length) {
-    tasks.push({ id: 'check', label: `Check: ${stepsDone} of ${steps.length} steps`, detail: steps.find((e) => e.status === 'pending')?.purpose, progress: stepsDone / steps.length });
+  const check = checkProgress(steps);
+  if (check) {
+    tasks.push({ id: 'check', label: `Check: ${check.settled} of ${check.total} steps`, detail: check.next, progress: check.progress });
   }
   const working = tasks.length > 0;
   if (isBusy && !working) tasks.push({ id: 'think', label: 'Thinking it through', detail: undefined });

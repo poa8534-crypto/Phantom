@@ -703,6 +703,19 @@ mod scan_tests {
     use super::*;
 
     #[test]
+    fn a_challenge_page_is_offered_no_scan_plans() {
+        let (root, _deck, mut c) = super::report_fixture("scan-page");
+        c.target = "https://ctf.example/challenges/7".into();
+        c.statement = "The task is at this link, solve it".into();
+        let p = scan_preview(&c);
+        assert_eq!(p["page"], true);
+        assert!(p["quick"].as_array().unwrap().is_empty());
+        c.statement = "Attack the website".into();
+        assert!(scan_preview(&c)["page"].is_null());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn deeper_checks_add_steps_and_missing_tools_are_left_out() {
         let n = |d| scan_steps(d, "http://10.0.0.5", "10.0.0.5").len();
         assert!(n(Depth::Quick) <= n(Depth::Standard) && n(Depth::Standard) <= n(Depth::Deep));
@@ -889,6 +902,10 @@ fn scan_steps(depth: Depth, url: &str, host: &str) -> Vec<(&'static str, String,
 
 /// The plan for a depth, as shown on the card before anything is stored or run.
 pub fn scan_preview(c: &Challenge) -> Value {
+    // A challenge page is read, not scanned: no plans are offered (the scan itself is refused as well).
+    if url_role(c) == UrlRole::Page {
+        return json!({"quick": [], "standard": [], "deep": [], "page": true});
+    }
     let (url, host) = scan_target(c);
     let list = |d| scan_steps(d, &url, &host).into_iter().map(|(_, cmd, why, _)| json!({"command": cmd, "why": why})).collect::<Vec<_>>();
     json!({"quick": list(Depth::Quick), "standard": list(Depth::Standard), "deep": list(Depth::Deep)})

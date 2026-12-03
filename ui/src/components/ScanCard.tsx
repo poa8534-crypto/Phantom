@@ -27,6 +27,19 @@ export function ScanCard({ challenge, busy, onChosen }: { challenge: Challenge; 
     };
   }, [show, challenge.id]);
   if (!show) return null;
+  if (options?.page) {
+    // The address is a page that describes the task: it is read and solved, not scanned.
+    return (
+      <div className="mx-auto w-full max-w-3xl rounded-xl border border-emerald-500/40 px-3.5 py-3 text-[12.5px] text-slate-800 dark:text-slate-100">
+        <div className="flex items-center gap-2 font-medium">
+          <ScanSearch className="w-4 h-4 text-emerald-600" /> This address is a challenge page
+        </div>
+        <div className="mt-1 text-slate-500">
+          It is read and solved, not scanned, so no scan is offered. “Start investigating” reads the page and works on what it asks.
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="mx-auto w-full max-w-3xl rounded-xl border border-emerald-500/40 px-3.5 py-3 space-y-2 text-[12.5px] text-slate-800 dark:text-slate-100">
       <div className="flex items-center gap-2 font-medium">
