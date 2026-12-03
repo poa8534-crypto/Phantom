@@ -318,3 +318,5 @@ Add at the bottom: time, who, what. Mark requests with **REQUEST** and answer th
 - (3 Dec) Windows: what is Linux-only and how to start is in `docs/WINDOWS.md`. Nothing built on Windows yet.
 - (3 Dec) `desktopctl` now refuses everything on Windows (`available()`); the shared crate and `harness/` compile for
   `x86_64-pc-windows-msvc` (checked on Kali, never run). Build job: `.github/workflows/windows-harness.yml`.
+- (3 Dec) At the owner's request, a paired computer's own actions (`auth.rs` `PAIRED_ACTIVITY`, also while their output streams)
+  now reset the idle lock timer. Reading/polling does not. `Service::call` now wraps `dispatch`.

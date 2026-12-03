@@ -56,13 +56,16 @@ Code: `crates/service/src/auth.rs` (Rust, the enforcement), `ui/src/auth/` (what
     the overlay is not shown (`overlay_show` refuses), the worker is put back to waiting, and transcripts are
     dropped. On locking, the window stops speech and hides the overlay.
   - **Paired machines** are refused while this computer is locked, and may only ask `auth_status` or `lock`:
-    they can never unlock it, set or change the passphrase or the idle time. Note: remote use does not count
-    as activity, so the idle lock also ends a remote session.
+    they can never unlock it, set or change the passphrase or the idle time. A paired machine's own actions
+    (`ask`, `decide`, `verify_target`, `create_challenge`, `stop`, `cancel_reply`, and their output while it
+    streams) do reset the idle
+    timer, at the owner's request (3 December 2026), so working from it does not lock this computer. Reading
+    and polling do not. This computer can therefore stay unlocked while nobody sits at it.
   - The window unmounts the whole app while locked (`ui/src/auth/AuthGate.tsx`), so no challenge data stays
     on screen.
 - Idle auto-lock after 15 minutes by default (1 to 240, in the title bar's lock menu, kept in `auth.state`).
-  Only real input in the window (keys, pointer, wheel; reported at most every 15 s) counts as activity, not
-  background polling. Wall-clock time is used, so a suspended computer is locked when it wakes. "Lock now":
+  Real input in the window (keys, pointer, wheel; reported at most every 15 s) counts as activity, and so do a
+  paired machine's own actions (above); background polling does not. Wall-clock time is used, so a suspended computer is locked when it wakes. "Lock now":
   the lock button in the title bar, or Ctrl+Shift+L.
 - Failed attempts: after 3 failures each further one waits 2, 4, 8 ... seconds, up to 15 minutes; during the
   wait no passphrase is checked, and attempts are checked one at a time. The counter and the wait are kept in

@@ -31,6 +31,11 @@ pub const AUTH_COMMANDS: [&str; 7] =
 /// What a paired machine may send of those: it may see or close the lock, never open or change it.
 const REMOTE_AUTH_COMMANDS: [&str; 2] = ["auth_status", "lock"];
 
+/// Things only a person does, which count as activity when a paired computer asks for them (the
+/// owner's choice, 3 December 2026). Reading is not here: a connected window polls `workspace`
+/// by itself, and that must never keep this computer unlocked.
+const PAIRED_ACTIVITY: [&str; 6] = ["ask", "decide", "verify_target", "create_challenge", "stop", "cancel_reply"];
+
 /// Every refusal because of the lock starts with this, so the window can recognise it.
 pub const LOCKED: &str = "locked: Phantom is locked";
 
@@ -266,6 +271,14 @@ impl Auth {
         self.expire(&mut inner);
         if !inner.locked {
             inner.active_at = self.now();
+        }
+    }
+
+    /// A call from a paired computer (`local` false) that a person made keeps the app from idling
+    /// shut. Like any activity it never unlocks, and it does not touch a lock from you or the guard.
+    pub fn paired_activity(&self, command: &str, local: bool) {
+        if !local && PAIRED_ACTIVITY.contains(&command) {
+            self.activity();
         }
     }
 

@@ -40,6 +40,12 @@ not signed with a developer certificate, expect to grant it again after installi
 agent-desktop was read, not audited, at 1.4.0 (commit 3f4e8f8); Homebrew may give a newer version. **It has
 never run with this harness**: the loop was tested with a stand-in script.
 
+## The lock on the Kali PC
+
+Asking, approving, answering the permission card, starting a chat and stopping count as activity, so Kali's idle
+lock does not close while you work from here. Just reading does not count. It never unlocks: after a restart, a
+manual lock or a guard lock, unlock it on the Kali PC.
+
 ## Windows
 
 The typing window: chat, approvals and the practice-lab card. "This Mac" is hidden, and `desktopctl` refuses

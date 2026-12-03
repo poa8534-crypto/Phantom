@@ -650,7 +650,21 @@ impl Service {
         if let Some(reply) = self.auth.gate(command, args, local_paths) {
             return reply;
         }
-        let emit = &|event: &str, payload: Value| if !self.auth.is_locked() { emit(event, payload) };
+        // You at work from your paired computer: before the work, while its output arrives (a local model
+        // can answer for longer than the idle time) and again when it is done.
+        let emit = &|event: &str, payload: Value| {
+            self.auth.paired_activity(command, local_paths);
+            if !self.auth.is_locked() {
+                emit(event, payload)
+            }
+        };
+        self.auth.paired_activity(command, local_paths);
+        let result = self.dispatch(command, args, local_paths, emit);
+        self.auth.paired_activity(command, local_paths);
+        result
+    }
+
+    fn dispatch(&self, command: &str, args: &Value, local_paths: bool, emit: &Emit) -> Result<Value> {
         match command {
             "workspace" => bridge::workspace(&lock(&self.deck)),
             "create_challenge" => {
@@ -930,6 +944,46 @@ pub struct Design {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_from_a_paired_computer_keeps_the_lock_open_but_never_opens_it() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let root = std::env::temp_dir().join(format!("deck-paired-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths { data: root.join("d"), home: root.clone(), project: root.clone() };
+        let mut service = Service::open(paths).unwrap();
+        let clock = Arc::new(AtomicI64::new(1_000_000));
+        let now = clock.clone();
+        service.auth = Arc::new(auth::Auth::with_clock(root.join("config"), root.join("d"), Arc::new(move || now.load(Ordering::SeqCst))));
+        service.auth.set_passphrase("correct horse").unwrap();
+        let wait = |minutes: i64| clock.fetch_add(minutes * 60_000, Ordering::SeqCst);
+        let call = |command: &str, local: bool| service.call(command, &json!({}), local, &|_, _| {});
+        let locked = |r: Result<Value>| r.err().is_some_and(|e| e.to_string().starts_with("locked:"));
+
+        // A person's actions from the paired computer, even refused ones such as a bare `ask`.
+        for _ in 0..4 {
+            wait(14);
+            assert!(!locked(call("ask", false)));
+        }
+        // Polling from there does not count, and neither does this computer's own call.
+        wait(14);
+        assert!(call("workspace", false).is_ok());
+        assert!(call("workspace", true).is_ok());
+        // A typed command is not one of them either: it has no time limit.
+        let _ = call("run", false);
+        wait(2);
+        assert!(locked(call("workspace", false)), "polling kept it open");
+        // Locked stays locked, whatever is asked.
+        for command in ["ask", "decide", "stop", "create_challenge"] {
+            assert!(locked(call(command, false)), "{command}");
+        }
+        assert!(service.auth.is_locked());
+        // A lock you or the guard made is not touched either.
+        service.auth.unlock("correct horse").unwrap();
+        service.auth.lock_now("guard: test");
+        assert!(locked(call("ask", false)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn cancelling_a_reply_reaches_it_and_never_touches_a_running_tool() {
